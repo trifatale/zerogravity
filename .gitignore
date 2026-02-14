@@ -1,0 +1,8 @@
+# Build
+/target/
+
+# Debug artifacts
+*.log
+*.txt
+!README.txt
+test_output.json
