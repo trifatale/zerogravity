@@ -31,7 +31,7 @@ ignores proxy env vars.
 **Patch applied:**
 
 ```bash
-sudo sed -i 's/detectAndUseProxy=pe.UNSPECIFIED/detectAndUseProxy=1/' \
+sudo sed -i -E 's/detectAndUseProxy=[^,;)]+/detectAndUseProxy=1/g' \
   /usr/share/antigravity/resources/app/extensions/antigravity/dist/extension.js
 ```
 
