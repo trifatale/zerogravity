@@ -33,10 +33,8 @@ CA_PATH="${REAL_HOME}/.config/antigravity-proxy/mitm-ca.pem"
 # Hardcoded paths are only used as a fallback if no LS process is running.
 LS_FALLBACK_DIRS=(
     "/usr/share/antigravity/resources/app/extensions/antigravity/bin"
-    "${REAL_HOME}/.antigravity/extensions/antigravity.antigravity-*/dist/bundled/language-server/bin"
-    "${REAL_HOME}/.cursor/extensions/antigravity.antigravity-*/dist/bundled/language-server/bin"
-    "${REAL_HOME}/.vscode/extensions/antigravity.antigravity-*/dist/bundled/language-server/bin"
-    "/opt/antigravity/language-server/bin"
+    "/opt/Antigravity/resources/app/extensions/antigravity/bin"
+    "${REAL_HOME}/.local/share/antigravity/resources/app/extensions/antigravity/bin"
 )
 
 BACKUP_SUFFIX=".real"
