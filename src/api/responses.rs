@@ -80,7 +80,6 @@ struct ResponseData {
 }
 
 /// Build a full Response object matching the official OpenAI schema.
-#[allow(clippy::too_many_arguments)]
 fn build_response_object(data: ResponseData, params: &RequestParams) -> ResponsesResponse {
     ResponsesResponse {
         id: data.id,

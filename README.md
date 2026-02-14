@@ -103,7 +103,7 @@ The proxy needs an OAuth token. Three ways to provide it:
 
 ## Stealth Features
 
-- **TLS fingerprint**: BoringSSL with Chrome 142 JA3/JA4 + H2 fingerprint via `wreq`
+- **TLS fingerprint**: BoringSSL with Chrome JA3/JA4 + H2 fingerprint via `wreq` (version auto-detected)
 - **Protobuf**: Hand-rolled encoder producing byte-exact match to real webview traffic
 - **Warmup**: Mimics real webview startup RPC calls
 - **Heartbeat**: Periodic keep-alive matching real webview lifecycle

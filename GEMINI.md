@@ -117,7 +117,7 @@ Falls back to hardcoded values if the app isn't installed. No manual updates nee
 
 ## Stealth Features
 
-- **TLS fingerprint**: BoringSSL with Chrome 142 JA3/JA4 + H2 fingerprint via `wreq`
+- **TLS fingerprint**: BoringSSL with Chrome JA3/JA4 + H2 fingerprint via `wreq` (version auto-detected)
 - **Protobuf**: Hand-rolled encoder producing byte-exact match to real webview traffic
 - **Warmup**: Mimics real webview startup RPC calls
 - **Heartbeat**: Periodic keep-alive matching real webview lifecycle
@@ -160,7 +160,7 @@ The LS uses `daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?
 
 **Verify patch:** `grep -o 'detectAndUseProxy=[^;]*' /usr/share/antigravity/resources/app/extensions/antigravity/dist/extension.js` should show `detectAndUseProxy=1`.
 
-**Model IDs** (for standalone LS testing): `MODEL_PLACEHOLDER_M18` = Gemini 3 Flash, `MODEL_PLACEHOLDER_M8` = Gemini 3 Pro (High), `MODEL_PLACEHOLDER_M7` = Gemini 3 Pro (Low), `MODEL_PLACEHOLDER_M26` = Claude Opus 4.6, `MODEL_PLACEHOLDER_M12` = Claude Opus 4.5, `MODEL_CLAUDE_4_5_SONNET` = Claude Sonnet 4.5.
+**Model IDs** (for standalone LS testing): See `docs/ls-binary-analysis.md` for the full proto enum mapping.
 
 ### Usage Stats
 
