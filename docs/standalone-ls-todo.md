@@ -72,3 +72,16 @@ curl -sk "https://127.0.0.1:42200/.../StartCascade" ...
 - Model IDs: M18=Flash, M8=Pro-High, M7=Pro-Low, M26=Opus4.6, M12=Opus4.5
 - LS binary: `/usr/share/antigravity/resources/app/extensions/antigravity/bin/language_server_linux_x64`
 - API endpoint: `daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse`
+
+## New Leads (from binary analysis)
+
+- **`GetUnleashData`** — LS method to fetch Unleash flags directly. Could compare
+  main vs standalone to check if flags differ.
+- **`GetStaticExperimentStatus`** / `SetBaseExperiments` / `UpdateDevExperiments` —
+  experiment management. Standalone might be missing experiment overrides.
+- **`FetchAdminControls`** — admin-level controls that might gate cascade execution.
+- **`LoadCodeAssist`** — initialization step that might be required before cascades work.
+- **`GetUserStatus` vs `GetUserMemories`** — check if standalone has auth context
+  by calling both.
+
+→ See `docs/ls-binary-analysis.md` for full RPC method catalog.
