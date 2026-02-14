@@ -41,6 +41,12 @@ Default port: **8741**
 | `gemini-3-pro`      | Gemini 3 Pro (Low)                       |
 | `gemini-3-flash`    | Gemini 3 Flash                           |
 
+## Development & Testing
+
+- **Dev/testing model**: `gemini-3-flash` — use this for all development, debugging, and iterative testing
+- **Production model**: `opus-4.6` — use sparingly for real-world validation only (has quota limit)
+- See `docs/ls-binary-analysis.md` for full reverse-engineered model catalog and proto enum mappings
+
 ## Example: Responses API
 
 ### Sync
