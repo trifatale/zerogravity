@@ -237,14 +237,14 @@ pub(crate) async fn poll_for_response(
                                 info!(
                                     "Response done ({short_id}), {:.1}s, {} chars, tokens: {}in/{}out ({}){}{}",
                                     elapsed, text.len(), u.input_tokens, u.output_tokens, u.model,
-                                    if thinking.is_some() { format!(", thinking: {} chars", thinking.as_ref().unwrap().len()) } else { String::new() },
+                                    thinking.as_ref().map_or(String::new(), |t| format!(", thinking: {} chars", t.len())),
                                     if thinking_signature.is_some() { ", has sig" } else { "" }
                                 );
                             } else {
                                 info!(
                                     "Response done ({short_id}), {:.1}s, {} chars (no usage){}{}",
                                     elapsed, text.len(),
-                                    if thinking.is_some() { format!(", thinking: {} chars", thinking.as_ref().unwrap().len()) } else { String::new() },
+                                    thinking.as_ref().map_or(String::new(), |t| format!(", thinking: {} chars", t.len())),
                                     if thinking_signature.is_some() { ", has sig" } else { "" }
                                 );
                             }

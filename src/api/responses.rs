@@ -206,7 +206,7 @@ pub(crate) async fn handle_responses(
         .send_message(&cascade_id, &user_text, model.model_enum)
         .await
     {
-        Ok((status, _)) if status == 200 => {
+        Ok((200, _)) => {
             let bg = Arc::clone(&state.backend);
             let cid = cascade_id.clone();
             tokio::spawn(async move {

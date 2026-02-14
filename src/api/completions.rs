@@ -233,7 +233,7 @@ async fn chat_completions_stream(
                                     "finish_reason": "stop",
                                 }],
                             })).unwrap_or_default()));
-                            yield Ok(Event::default().data("[DONE]".to_string()));
+                            yield Ok(Event::default().data("[DONE]"));
                             return;
                         }
 
@@ -257,7 +257,7 @@ async fn chat_completions_stream(
                                                 "finish_reason": "stop",
                                             }],
                                         })).unwrap_or_default()));
-                                        yield Ok(Event::default().data("[DONE]".to_string()));
+                                        yield Ok(Event::default().data("[DONE]"));
                                         return;
                                     }
                                 }
@@ -284,7 +284,7 @@ async fn chat_completions_stream(
                 "finish_reason": "stop",
             }],
         })).unwrap_or_default()));
-        yield Ok(Event::default().data("[DONE]".to_string()));
+        yield Ok(Event::default().data("[DONE]"));
     };
 
     Sse::new(stream)
