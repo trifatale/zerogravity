@@ -83,6 +83,34 @@ impl Backend {
         })
     }
 
+    /// Create a Backend with known connection details (for standalone LS).
+    ///
+    /// Skips auto-discovery — the caller provides the port, CSRF, and OAuth token.
+    pub fn new_with_config(
+        port: u16,
+        csrf: String,
+        oauth_token: String,
+    ) -> Result<Self, String> {
+        let inner = BackendInner {
+            pid: "standalone".to_string(),
+            csrf,
+            https_port: port.to_string(),
+            oauth_token,
+        };
+
+        let client = wreq::Client::builder()
+            .emulation(wreq_util::Emulation::Chrome142)
+            .cert_verification(false)
+            .verify_hostname(false)
+            .build()
+            .map_err(|e| format!("wreq client build failed: {e}"))?;
+
+        Ok(Self {
+            inner: RwLock::new(inner),
+            client,
+        })
+    }
+
     /// Re-discover language server connection details.
     /// Runs blocking I/O on a spawn_blocking thread to avoid starving tokio.
     pub async fn refresh(&self) -> Result<(), String> {
