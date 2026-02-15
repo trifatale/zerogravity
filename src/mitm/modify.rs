@@ -9,7 +9,8 @@ use serde_json::Value;
 use tracing::info;
 
 /// Strip ALL tool definitions.
-const STRIP_ALL_TOOLS: bool = true;
+/// Set to false to allow tools through (for tool call testing).
+const STRIP_ALL_TOOLS: bool = false;
 
 /// Modify a streamGenerateContent request body in-place.
 /// Returns the modified JSON bytes, or None if modification wasn't possible.
