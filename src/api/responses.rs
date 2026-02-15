@@ -352,6 +352,16 @@ pub(crate) async fn handle_responses(
 
     // Send message
     state.mitm_store.set_active_cascade(&cascade_id).await;
+    // Store image for MITM injection (LS doesn't forward images to Google API)
+    if let Some(ref img) = image {
+        use base64::Engine;
+        state.mitm_store.set_pending_image(
+            crate::mitm::store::PendingImage {
+                base64_data: base64::engine::general_purpose::STANDARD.encode(&img.data),
+                mime_type: img.mime_type.clone(),
+            }
+        ).await;
+    }
     match state
         .backend
         .send_message_with_image(&cascade_id, &user_text, model.model_enum, image.as_ref())

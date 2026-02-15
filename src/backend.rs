@@ -366,6 +366,12 @@ impl Backend {
             return Err("No OAuth token available".to_string());
         }
         let proto = crate::proto::build_request_with_image(cascade_id, text, &token, model_enum, image);
+        if image.is_some() {
+            tracing::info!(
+                proto_size = proto.len(),
+                "SendUserCascadeMessage proto built with image"
+            );
+        }
         self.call_proto("SendUserCascadeMessage", proto).await
     }
 

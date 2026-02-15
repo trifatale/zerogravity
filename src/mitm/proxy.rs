@@ -562,14 +562,16 @@ async fn handle_http_over_tls(
                     let pending_results = store.take_tool_results().await;
                     let last_calls = store.get_last_function_calls().await;
                     let generation_params = store.get_generation_params().await;
+                    let pending_image = store.take_pending_image().await;
 
-                    let tool_ctx = if tools.is_some() || !pending_results.is_empty() || generation_params.is_some() {
+                    let tool_ctx = if tools.is_some() || !pending_results.is_empty() || generation_params.is_some() || pending_image.is_some() {
                         Some(super::modify::ToolContext {
                             tools,
                             tool_config,
                             pending_results,
                             last_calls,
                             generation_params,
+                            pending_image,
                         })
                     } else {
                         None
