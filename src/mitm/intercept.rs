@@ -59,6 +59,9 @@ pub struct StreamingAccumulator {
     pub thinking_tokens: u64,
     /// Accumulated thinking/reasoning text from the model.
     pub thinking_text: String,
+    /// Accumulated response text (non-thinking parts).
+    /// Used to identify "thinking summary" calls in the v1internal API.
+    pub response_text: String,
     pub model: Option<String>,
     pub stop_reason: Option<String>,
     pub is_complete: bool,
@@ -83,14 +86,22 @@ impl StreamingAccumulator {
             if let Some(model) = response["modelVersion"].as_str() {
                 self.model = Some(model.to_string());
             }
-            // Extract thinking text from parts with thought: true
             if let Some(candidates) = response.get("candidates").and_then(|c| c.as_array()) {
                 for candidate in candidates {
                     if let Some(parts) = candidate["content"]["parts"].as_array() {
                         for part in parts {
+                            // Public Gemini API: explicit thought flag
                             if part["thought"].as_bool() == Some(true) {
                                 if let Some(text) = part["text"].as_str() {
                                     self.thinking_text.push_str(text);
+                                }
+                            }
+                            // Capture non-thinking response text (skip thoughtSignature parts)
+                            else if part.get("thoughtSignature").is_none() {
+                                if let Some(text) = part["text"].as_str() {
+                                    if !text.is_empty() {
+                                        self.response_text.push_str(text);
+                                    }
                                 }
                             }
                         }
@@ -172,6 +183,11 @@ impl StreamingAccumulator {
         } else {
             Some(self.thinking_text)
         };
+        let response_text = if self.response_text.is_empty() {
+            None
+        } else {
+            Some(self.response_text)
+        };
         ApiUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
@@ -179,6 +195,7 @@ impl StreamingAccumulator {
             cache_read_input_tokens: self.cache_read_input_tokens,
             thinking_output_tokens: self.thinking_tokens,
             thinking_text,
+            response_text,
             response_output_tokens: 0,
             model: self.model,
             stop_reason: self.stop_reason,
@@ -203,6 +220,7 @@ fn extract_usage_from_message(msg: &Value) -> Option<ApiUsage> {
         cache_read_input_tokens: usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
         thinking_output_tokens: 0,
         thinking_text: None,
+        response_text: None,
         response_output_tokens: 0,
         model: msg["model"].as_str().map(|s| s.to_string()),
         stop_reason: msg["stop_reason"].as_str().map(|s| s.to_string()),

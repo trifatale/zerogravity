@@ -152,6 +152,47 @@ pub fn modify_request(body: &[u8]) -> Option<Vec<u8>> {
         }
     }
 
+    // ── 4. Inject includeThoughts to capture thinking text ───────────────
+    // Without this flag, Google only reports thinking token counts
+    // but doesn't send the thinking text in SSE parts.
+    {
+        // Ensure request.generationConfig.thinkingConfig.includeThoughts = true
+        let request = json.get_mut("request").and_then(|v| v.as_object_mut());
+        if let Some(req) = request {
+            let gen_config = req
+                .entry("generationConfig")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(gc) = gen_config.as_object_mut() {
+                let thinking_config = gc
+                    .entry("thinkingConfig")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(tc) = thinking_config.as_object_mut() {
+                    if !tc.contains_key("includeThoughts") {
+                        tc.insert("includeThoughts".to_string(), Value::Bool(true));
+                        changes.push("inject includeThoughts".to_string());
+                    }
+                }
+            }
+        } else {
+            // Not wrapped in request — try top-level (public API format)
+            let gen_config = json.as_object_mut().and_then(|o| {
+                Some(o.entry("generationConfig")
+                    .or_insert_with(|| serde_json::json!({})))
+            });
+            if let Some(gc) = gen_config.and_then(|v| v.as_object_mut()) {
+                let thinking_config = gc
+                    .entry("thinkingConfig")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(tc) = thinking_config.as_object_mut() {
+                    if !tc.contains_key("includeThoughts") {
+                        tc.insert("includeThoughts".to_string(), Value::Bool(true));
+                        changes.push("inject includeThoughts (top-level)".to_string());
+                    }
+                }
+            }
+        }
+    }
+
     if changes.is_empty() {
         return None; // Nothing modified
     }
