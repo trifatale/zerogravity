@@ -850,14 +850,8 @@ async fn handle_http_over_tls(
         // Capture usage data
         if is_streaming_response {
             if streaming_acc.is_complete || streaming_acc.output_tokens > 0 {
-                // Save any captured function calls before consuming the accumulator
-                for fc in &streaming_acc.function_calls {
-                    store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
-                }
-                // Also save for history rewriting on tool result turns
-                if !streaming_acc.function_calls.is_empty() {
-                    store.set_last_function_calls(streaming_acc.function_calls.clone()).await;
-                }
+                // Function calls are stored immediately when detected (above),
+                // so no need to store them again here.
                 let usage = streaming_acc.into_usage();
                 store.record_usage(cascade_hint.as_deref(), usage).await;
             }

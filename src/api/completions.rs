@@ -212,36 +212,12 @@ async fn chat_completions_stream(
             if let Ok((status, data)) = state.backend.get_steps(&cascade_id).await {
                 if status == 200 {
                     if let Some(steps) = data["steps"].as_array() {
-                        let text = extract_response_text(steps);
-
-                        if !text.is_empty() && text != last_text {
-                            let delta = if text.len() > last_text.len() && text.starts_with(&*last_text) {
-                                &text[last_text.len()..]
-                            } else {
-                                &text
-                            };
-
-                            if !delta.is_empty() {
-                                yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
-                                    "id": completion_id,
-                                    "object": "chat.completion.chunk",
-                                    "created": now_unix(),
-                                    "model": model_name,
-                                    "choices": [{
-                                        "index": 0,
-                                        "delta": {"content": delta},
-                                        "finish_reason": serde_json::Value::Null,
-                                    }],
-                                })).unwrap_or_default()));
-                                last_text = text.to_string();
-                            }
-                        }
-
-                        // Check for MITM-captured function calls (tool use)
+                        // Check for MITM-captured function calls FIRST (before text)
+                        // This prevents dummy placeholder text from leaking to client
                         let captured = state.mitm_store.take_any_function_calls().await;
                         if let Some(ref calls) = captured {
                             if !calls.is_empty() {
-                                // Emit tool_calls in OpenAI streaming format
+                                // Emit tool_calls in OpenAI streaming format — NO text
                                 let mut tool_calls = Vec::new();
                                 for (i, fc) in calls.iter().enumerate() {
                                     let call_id = format!(
@@ -285,6 +261,32 @@ async fn chat_completions_stream(
                                 })).unwrap_or_default()));
                                 yield Ok(Event::default().data("[DONE]"));
                                 return;
+                            }
+                        }
+
+                        // Normal text streaming (only when no function calls)
+                        let text = extract_response_text(steps);
+
+                        if !text.is_empty() && text != last_text {
+                            let delta = if text.len() > last_text.len() && text.starts_with(&*last_text) {
+                                &text[last_text.len()..]
+                            } else {
+                                &text
+                            };
+
+                            if !delta.is_empty() {
+                                yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                                    "id": completion_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": now_unix(),
+                                    "model": model_name,
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": {"content": delta},
+                                        "finish_reason": serde_json::Value::Null,
+                                    }],
+                                })).unwrap_or_default()));
+                                last_text = text.to_string();
                             }
                         }
 
