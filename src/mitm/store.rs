@@ -22,6 +22,10 @@ pub struct ApiUsage {
     pub cache_read_input_tokens: u64,
     /// Google-specific: thinking/reasoning output tokens (extended thinking)
     pub thinking_output_tokens: u64,
+    /// The actual thinking/reasoning text from the model.
+    /// Captured from Google SSE parts with `thought: true` or Anthropic thinking blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<String>,
     /// Google-specific: response output tokens (non-thinking portion)
     pub response_output_tokens: u64,
 

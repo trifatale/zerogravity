@@ -79,6 +79,7 @@ impl GrpcUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             thinking_output_tokens: self.thinking_output_tokens,
+            thinking_text: None, // gRPC proto doesn't carry thinking text
             response_output_tokens: self.response_output_tokens,
             cache_creation_input_tokens: self.cache_write_tokens,
             cache_read_input_tokens: self.cache_read_tokens,
