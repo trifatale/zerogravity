@@ -276,11 +276,33 @@ async fn usage_from_poll(
     output_text: &str,
 ) -> (Usage, Option<String>) {
     // Priority 1: MITM intercepted data (most accurate — includes cache tokens + thinking text)
-    // Try exact cascade_id match first, then fall back to "_latest" (unmatched)
-    let mitm_usage = match mitm_store.take_usage(cascade_id).await {
-        Some(u) => Some(u),
-        None => mitm_store.take_usage("_latest").await,
-    };
+    // Try exact cascade_id match first, then fall back to "_latest" (unmatched).
+    //
+    // Race condition: The LS makes TWO Google API calls for thinking models:
+    //   Call 1: response + thinking token count (recorded first)
+    //   Call 2: thinking summary text (merged into Call 1 by the store)
+    // We may read the usage after Call 1 but before Call 2 arrives.
+    // If we see thinking tokens but no text, wait briefly for the merge.
+    let keys_to_try: Vec<&str> = vec![cascade_id, "_latest"];
+    let mut mitm_usage = None;
+    for key in &keys_to_try {
+        if let Some(u) = mitm_store.peek_usage(key).await {
+            if u.thinking_output_tokens > 0 && u.thinking_text.is_none() {
+                // Call 2 hasn't arrived yet — wait briefly for the merge
+                tracing::debug!("MITM: thinking tokens found but no text, waiting for summary merge...");
+                for _ in 0..10 {
+                    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                    if let Some(u2) = mitm_store.peek_usage(key).await {
+                        if u2.thinking_text.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            mitm_usage = mitm_store.take_usage(key).await;
+            break;
+        }
+    }
     if let Some(mitm_usage) = mitm_usage {
         tracing::debug!(
             input = mitm_usage.input_tokens,

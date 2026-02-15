@@ -172,6 +172,13 @@ impl MitmStore {
 
     /// Get the latest usage for a cascade, consuming it (one-shot read).
     ///
+    /// Peek at usage data for a cascade without consuming it.
+    /// Used to check if thinking text has been merged before taking.
+    pub async fn peek_usage(&self, cascade_id: &str) -> Option<ApiUsage> {
+        let latest = self.latest_usage.read().await;
+        latest.get(cascade_id).cloned()
+    }
+
     /// Only returns exact cascade_id matches — no cross-cascade fallback.
     /// The `_latest` key is only consumed when the caller explicitly requests it
     /// (i.e., when the MITM couldn't identify the cascade).
