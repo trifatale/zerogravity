@@ -14,6 +14,7 @@
 pub mod ca;
 pub mod h2_handler;
 pub mod intercept;
+pub mod modify;
 pub mod proto;
 pub mod proxy;
 pub mod store;

@@ -363,7 +363,7 @@ async fn handle_http_over_tls(
     mut client: tokio_rustls::server::TlsStream<TcpStream>,
     domain: &str,
     store: MitmStore,
-    _modify_requests: bool,
+    modify_requests: bool,
 ) -> Result<(), String> {
     let mut tmp = vec![0u8; 32768];
 
@@ -535,12 +535,36 @@ async fn handle_http_over_tls(
 
         // Log LLM calls at info, everything else at debug
         if req_path.contains("streamGenerateContent") {
+            let body_len = request_buf.len() - headers_end;
             info!(
                 domain,
                 req_path = %req_path,
+                body_len,
                 cascade = ?cascade_hint,
                 "MITM: forwarding LLM request"
             );
+
+            // ── Request modification ─────────────────────────────────────
+            // Dechunk body → check if agent request → modify → rechunk
+            if modify_requests && body_len > 0 {
+                let body_slice = &request_buf[headers_end..];
+                let raw_body = super::modify::dechunk(body_slice);
+
+                // Only modify "agent" requests, not "checkpoint" (LS internal)
+                let is_agent = raw_body
+                    .windows(20)
+                    .any(|w| w == b"\"requestType\":\"agent" || w == b"requestType\":\"agent\"");
+
+                if is_agent {
+                    if let Some(modified_body) = super::modify::modify_request(&raw_body) {
+                        // Rebuild request_buf: original headers + rechunked modified body
+                        let new_chunked = super::modify::rechunk(&modified_body);
+                        let mut new_buf = request_buf[..headers_end].to_vec();
+                        new_buf.extend_from_slice(&new_chunked);
+                        request_buf = new_buf;
+                    }
+                }
+            }
         } else {
             debug!(
                 domain,
