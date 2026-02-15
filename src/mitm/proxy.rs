@@ -753,12 +753,17 @@ async fn handle_http_over_tls(
                             info!("MITM: stored {} function call(s) from initial body", streaming_acc.function_calls.len());
                         }
 
-                        // Capture response text directly into MitmStore
-                        if bypass_ls && !streaming_acc.response_text.is_empty() {
-                            store.set_response_text(&streaming_acc.response_text).await;
-                        }
-                        if bypass_ls && streaming_acc.is_complete {
-                            store.mark_response_complete();
+                        // Capture response + thinking text directly into MitmStore
+                        if bypass_ls {
+                            if !streaming_acc.response_text.is_empty() {
+                                store.set_response_text(&streaming_acc.response_text).await;
+                            }
+                            if !streaming_acc.thinking_text.is_empty() {
+                                store.set_thinking_text(&streaming_acc.thinking_text).await;
+                            }
+                            if streaming_acc.is_complete {
+                                store.mark_response_complete();
+                            }
                         }
                     }
 
@@ -820,12 +825,17 @@ async fn handle_http_over_tls(
                     info!("MITM: stored {} function call(s) from body chunk", streaming_acc.function_calls.len());
                 }
 
-                // Capture response text directly into MitmStore
-                if bypass_ls && !streaming_acc.response_text.is_empty() {
-                    store.set_response_text(&streaming_acc.response_text).await;
-                }
-                if bypass_ls && streaming_acc.is_complete {
-                    store.mark_response_complete();
+                // Capture response + thinking text directly into MitmStore
+                if bypass_ls {
+                    if !streaming_acc.response_text.is_empty() {
+                        store.set_response_text(&streaming_acc.response_text).await;
+                    }
+                    if !streaming_acc.thinking_text.is_empty() {
+                        store.set_thinking_text(&streaming_acc.thinking_text).await;
+                    }
+                    if streaming_acc.is_complete {
+                        store.mark_response_complete();
+                    }
                 }
             }
 

@@ -91,8 +91,10 @@ pub struct MitmStore {
 
     // ── Direct response capture (bypasses LS) ────────────────────────────
     /// Captured response text from MITM when custom tools are active.
-    /// The completions handler reads this instead of polling LS steps.
+    /// The completions/responses handler reads this instead of polling LS steps.
     captured_response_text: Arc<RwLock<Option<String>>>,
+    /// Captured thinking/reasoning text from MITM (for real-time streaming).
+    captured_thinking_text: Arc<RwLock<Option<String>>>,
     /// Whether the captured response is complete (finishReason received).
     response_complete: Arc<AtomicBool>,
 }
@@ -134,6 +136,7 @@ impl MitmStore {
             call_id_to_name: Arc::new(RwLock::new(HashMap::new())),
             last_function_calls: Arc::new(RwLock::new(Vec::new())),
             captured_response_text: Arc::new(RwLock::new(None)),
+            captured_thinking_text: Arc::new(RwLock::new(None)),
             response_complete: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -414,5 +417,23 @@ impl MitmStore {
     pub async fn clear_response_async(&self) {
         self.response_complete.store(false, Ordering::SeqCst);
         *self.captured_response_text.write().await = None;
+        *self.captured_thinking_text.write().await = None;
+    }
+
+    // ── Thinking text capture ────────────────────────────────────────────
+
+    /// Set (replace) the captured thinking text.
+    pub async fn set_thinking_text(&self, text: &str) {
+        *self.captured_thinking_text.write().await = Some(text.to_string());
+    }
+
+    /// Peek at the captured thinking text without consuming it.
+    pub async fn peek_thinking_text(&self) -> Option<String> {
+        self.captured_thinking_text.read().await.clone()
+    }
+
+    /// Take the captured thinking text (consumes it).
+    pub async fn take_thinking_text(&self) -> Option<String> {
+        self.captured_thinking_text.write().await.take()
     }
 }

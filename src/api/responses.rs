@@ -440,6 +440,103 @@ async fn handle_responses_sync(
     params: RequestParams,
 ) -> axum::response::Response {
     let created_at = now_unix();
+    let has_custom_tools = state.mitm_store.get_tools().await.is_some();
+
+    // Clear stale captured response
+    state.mitm_store.clear_response_async().await;
+
+    // ── MITM bypass: poll MitmStore directly when custom tools active ──
+    if has_custom_tools {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < timeout {
+            // Check for function calls
+            let captured = state.mitm_store.take_any_function_calls().await;
+            if let Some(ref calls) = captured {
+                if !calls.is_empty() {
+                    let mut output_items: Vec<serde_json::Value> = Vec::new();
+                    for fc in calls {
+                        let call_id = format!(
+                            "call_{}",
+                            uuid::Uuid::new_v4().to_string().replace('-', "")[..24].to_string()
+                        );
+                        state.mitm_store.register_call_id(call_id.clone(), fc.name.clone()).await;
+                        let arguments = serde_json::to_string(&fc.args).unwrap_or_default();
+                        output_items.push(build_function_call_output(&call_id, &fc.name, &arguments));
+                    }
+                    let (usage, _) = usage_from_poll(
+                        &state.mitm_store, &cascade_id, &None,
+                        &params.user_text, "",
+                    ).await;
+                    let resp = build_response_object(
+                        ResponseData {
+                            id: response_id,
+                            model: model_name,
+                            status: "completed",
+                            created_at,
+                            completed_at: Some(now_unix()),
+                            output: output_items,
+                            usage: Some(usage),
+                            thinking_signature: None,
+                        },
+                        &params,
+                    );
+                    return Json(resp).into_response();
+                }
+            }
+
+            // Check for completed text response
+            if state.mitm_store.is_response_complete() {
+                let text = state.mitm_store.take_response_text().await.unwrap_or_default();
+                let thinking = state.mitm_store.take_thinking_text().await;
+                let (usage, _) = usage_from_poll(
+                    &state.mitm_store, &cascade_id, &None,
+                    &params.user_text, &text,
+                ).await;
+
+                let mut output_items: Vec<serde_json::Value> = Vec::new();
+                if let Some(ref t) = thinking {
+                    output_items.push(build_reasoning_output(t));
+                }
+                let msg_id = format!("msg_{}", uuid::Uuid::new_v4().to_string().replace('-', ""));
+                output_items.push(build_message_output(&msg_id, &text));
+
+                let resp = build_response_object(
+                    ResponseData {
+                        id: response_id,
+                        model: model_name,
+                        status: "completed",
+                        created_at,
+                        completed_at: Some(now_unix()),
+                        output: output_items,
+                        usage: Some(usage),
+                        thinking_signature: None,
+                    },
+                    &params,
+                );
+                return Json(resp).into_response();
+            }
+
+            tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+        }
+
+        // Timeout
+        let resp = build_response_object(
+            ResponseData {
+                id: response_id,
+                model: model_name,
+                status: "incomplete",
+                created_at,
+                completed_at: None,
+                output: vec![],
+                usage: Some(Usage::estimate(&params.user_text, "")),
+                thinking_signature: None,
+            },
+            &params,
+        );
+        return Json(resp).into_response();
+    }
+
+    // ── Normal LS path (no custom tools) ──
     let poll_result = poll_for_response(&state, &cascade_id, timeout).await;
     let completed_at = now_unix();
     let msg_id = format!(
@@ -584,9 +681,316 @@ async fn handle_responses_stream(
         let mut thinking_text: Option<String> = None;
         let mut message_started = false;
         let reasoning_id = format!("rs_{}", uuid::Uuid::new_v4().to_string().replace('-', ""));
+        let has_custom_tools = state.mitm_store.get_tools().await.is_some();
 
+        // Clear stale captured response
+        state.mitm_store.clear_response_async().await;
+
+        // ── MITM bypass mode (when custom tools are active) ──
+        // Skip LS entirely — read text, thinking, and tool calls directly from MitmStore.
+        if has_custom_tools {
+            let mut last_thinking = String::new();
+
+            while start.elapsed().as_secs() < timeout {
+                // Check for function calls first
+                let captured = state.mitm_store.take_any_function_calls().await;
+                if let Some(ref calls) = captured {
+                    if !calls.is_empty() {
+                        let msg_output_index: u32 = if thinking_emitted { 1 } else { 0 };
+                        for (i, fc) in calls.iter().enumerate() {
+                            let call_id = format!(
+                                "call_{}",
+                                uuid::Uuid::new_v4().to_string().replace('-', "")[..24].to_string()
+                            );
+                            let arguments = serde_json::to_string(&fc.args).unwrap_or_default();
+                            state.mitm_store.register_call_id(call_id.clone(), fc.name.clone()).await;
+                            let fc_item_id = format!("fc_{}", uuid::Uuid::new_v4().to_string().replace('-', ""));
+
+                            yield Ok(responses_sse_event(
+                                "response.output_item.added",
+                                serde_json::json!({
+                                    "type": "response.output_item.added",
+                                    "sequence_number": next_seq(),
+                                    "output_index": msg_output_index as usize + i,
+                                    "item": {
+                                        "id": &fc_item_id,
+                                        "type": "function_call",
+                                        "call_id": &call_id,
+                                        "name": &fc.name,
+                                        "arguments": &arguments,
+                                        "status": "completed",
+                                    },
+                                }),
+                            ));
+                            yield Ok(responses_sse_event(
+                                "response.output_item.done",
+                                serde_json::json!({
+                                    "type": "response.output_item.done",
+                                    "sequence_number": next_seq(),
+                                    "output_index": msg_output_index as usize + i,
+                                    "item": {
+                                        "id": &fc_item_id,
+                                        "type": "function_call",
+                                        "call_id": &call_id,
+                                        "name": &fc.name,
+                                        "arguments": &arguments,
+                                        "status": "completed",
+                                    },
+                                }),
+                            ));
+                        }
+
+                        // Build output for final response
+                        let mut output_items: Vec<serde_json::Value> = Vec::new();
+                        for fc in calls {
+                            let call_id = format!(
+                                "call_{}",
+                                uuid::Uuid::new_v4().to_string().replace('-', "")[..24].to_string()
+                            );
+                            let arguments = serde_json::to_string(&fc.args).unwrap_or_default();
+                            output_items.push(build_function_call_output(&call_id, &fc.name, &arguments));
+                        }
+
+                        let (usage, _) = usage_from_poll(
+                            &state.mitm_store, &cascade_id, &None,
+                            &params.user_text, "",
+                        ).await;
+
+                        let final_resp = build_response_object(
+                            ResponseData {
+                                id: response_id.clone(),
+                                model: model_name.clone(),
+                                status: "completed",
+                                created_at,
+                                completed_at: Some(now_unix()),
+                                output: output_items,
+                                usage: Some(usage),
+                                thinking_signature: None,
+                            },
+                            &params,
+                        );
+                        yield Ok(responses_sse_event(
+                            "response.completed",
+                            serde_json::json!({
+                                "type": "response.completed",
+                                "sequence_number": next_seq(),
+                                "response": response_to_json(&final_resp),
+                            }),
+                        ));
+                        return;
+                    }
+                }
+
+                // Stream thinking text in real-time
+                if !thinking_emitted {
+                    if let Some(thinking) = state.mitm_store.peek_thinking_text().await {
+                        if !thinking.is_empty() && thinking != last_thinking {
+                            // First thinking text — emit reasoning output_item.added
+                            if last_thinking.is_empty() {
+                                yield Ok(responses_sse_event(
+                                    "response.output_item.added",
+                                    serde_json::json!({
+                                        "type": "response.output_item.added",
+                                        "sequence_number": next_seq(),
+                                        "output_index": 0,
+                                        "item": {
+                                            "id": &reasoning_id,
+                                            "type": "reasoning",
+                                            "summary": [],
+                                        },
+                                    }),
+                                ));
+                                yield Ok(responses_sse_event(
+                                    "response.reasoning_summary_part.added",
+                                    serde_json::json!({
+                                        "type": "response.reasoning_summary_part.added",
+                                        "sequence_number": next_seq(),
+                                        "item_id": &reasoning_id,
+                                        "output_index": 0,
+                                        "summary_index": 0,
+                                        "part": { "type": "summary_text", "text": "" },
+                                    }),
+                                ));
+                            }
+
+                            // Delta of new thinking text
+                            let delta = if thinking.len() > last_thinking.len()
+                                && thinking.starts_with(&*last_thinking)
+                            {
+                                thinking[last_thinking.len()..].to_string()
+                            } else {
+                                thinking.clone()
+                            };
+
+                            if !delta.is_empty() {
+                                yield Ok(responses_sse_event(
+                                    "response.reasoning_summary_text.delta",
+                                    serde_json::json!({
+                                        "type": "response.reasoning_summary_text.delta",
+                                        "sequence_number": next_seq(),
+                                        "item_id": &reasoning_id,
+                                        "output_index": 0,
+                                        "summary_index": 0,
+                                        "delta": &delta,
+                                    }),
+                                ));
+                            }
+                            last_thinking = thinking;
+                        }
+                    }
+                }
+
+                // Stream response text
+                if let Some(text) = state.mitm_store.peek_response_text().await {
+                    if !text.is_empty() && text != last_text {
+                        // Finalize thinking if started but not done
+                        if !thinking_emitted && !last_thinking.is_empty() {
+                            thinking_emitted = true;
+                            thinking_text = Some(last_thinking.clone());
+                            yield Ok(responses_sse_event(
+                                "response.reasoning_summary_text.done",
+                                serde_json::json!({
+                                    "type": "response.reasoning_summary_text.done",
+                                    "sequence_number": next_seq(),
+                                    "item_id": &reasoning_id,
+                                    "output_index": 0,
+                                    "summary_index": 0,
+                                    "text": &last_thinking,
+                                }),
+                            ));
+                            yield Ok(responses_sse_event(
+                                "response.reasoning_summary_part.done",
+                                serde_json::json!({
+                                    "type": "response.reasoning_summary_part.done",
+                                    "sequence_number": next_seq(),
+                                    "item_id": &reasoning_id,
+                                    "output_index": 0,
+                                    "summary_index": 0,
+                                    "part": { "type": "summary_text", "text": &last_thinking },
+                                }),
+                            ));
+                            yield Ok(responses_sse_event(
+                                "response.output_item.done",
+                                serde_json::json!({
+                                    "type": "response.output_item.done",
+                                    "sequence_number": next_seq(),
+                                    "output_index": 0,
+                                    "item": {
+                                        "id": &reasoning_id,
+                                        "type": "reasoning",
+                                        "summary": [{
+                                            "type": "summary_text",
+                                            "text": &last_thinking,
+                                        }],
+                                    },
+                                }),
+                            ));
+                        }
+
+                        let msg_output_index: u32 = if thinking_emitted { 1 } else { 0 };
+
+                        if !message_started {
+                            message_started = true;
+                            yield Ok(responses_sse_event(
+                                "response.output_item.added",
+                                serde_json::json!({
+                                    "type": "response.output_item.added",
+                                    "sequence_number": next_seq(),
+                                    "output_index": msg_output_index,
+                                    "item": build_message_output_in_progress(&msg_id),
+                                }),
+                            ));
+                            yield Ok(responses_sse_event(
+                                "response.content_part.added",
+                                serde_json::json!({
+                                    "type": "response.content_part.added",
+                                    "sequence_number": next_seq(),
+                                    "output_index": msg_output_index,
+                                    "content_index": CONTENT_IDX,
+                                    "part": {
+                                        "type": "output_text",
+                                        "text": "",
+                                        "annotations": [],
+                                    }
+                                }),
+                            ));
+                        }
+
+                        let new_content = if text.len() > last_text.len()
+                            && text.starts_with(&*last_text)
+                        {
+                            text[last_text.len()..].to_string()
+                        } else {
+                            text.clone()
+                        };
+
+                        if !new_content.is_empty() {
+                            yield Ok(responses_sse_event(
+                                "response.output_text.delta",
+                                serde_json::json!({
+                                    "type": "response.output_text.delta",
+                                    "sequence_number": next_seq(),
+                                    "item_id": &msg_id,
+                                    "output_index": msg_output_index,
+                                    "content_index": CONTENT_IDX,
+                                    "delta": &new_content,
+                                }),
+                            ));
+                            last_text = text;
+                        }
+                    }
+
+                    // Check if response is complete
+                    if state.mitm_store.is_response_complete() && !last_text.is_empty() {
+                        let msg_idx: u32 = if thinking_emitted { 1 } else { 0 };
+                        let (usage, _) = usage_from_poll(
+                            &state.mitm_store, &cascade_id, &None,
+                            &params.user_text, &last_text,
+                        ).await;
+                        let tc = thinking_text.clone();
+                        for evt in completion_events(
+                            &response_id, &model_name, &msg_id, &reasoning_id,
+                            msg_idx, CONTENT_IDX, &last_text, usage,
+                            created_at, &seq, &params, None, tc,
+                        ) {
+                            yield Ok(evt);
+                        }
+                        return;
+                    }
+                }
+
+                // Poll interval
+                let poll_ms: u64 = rand::thread_rng().gen_range(150..300);
+                tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
+            }
+
+            // Timeout in bypass mode
+            let timeout_resp = build_response_object(
+                ResponseData {
+                    id: response_id.clone(),
+                    model: model_name.clone(),
+                    status: "incomplete",
+                    created_at,
+                    completed_at: None,
+                    output: vec![],
+                    usage: Some(Usage::estimate(&params.user_text, "")),
+                    thinking_signature: None,
+                },
+                &params,
+            );
+            yield Ok(responses_sse_event(
+                "response.completed",
+                serde_json::json!({
+                    "type": "response.completed",
+                    "sequence_number": next_seq(),
+                    "response": response_to_json(&timeout_resp),
+                }),
+            ));
+            return;
+        }
+
+        // ── Normal LS path (no custom tools) ──
         // Try to open a reactive streaming connection for real-time notifications.
-        // Falls back to timer-based polling if the streaming RPC is unavailable.
         let mut reactive_rx = match state.backend.stream_cascade_updates(&cascade_id).await {
             Ok(rx) => {
                 debug!("Using reactive streaming for cascade updates");
