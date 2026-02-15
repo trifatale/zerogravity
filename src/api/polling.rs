@@ -283,7 +283,7 @@ pub(crate) async fn poll_for_response(
             }
         }
 
-        let poll_ms: u64 = rand::thread_rng().gen_range(1000..1800);
+        let poll_ms: u64 = rand::thread_rng().gen_range(200..400);
         tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
     }
 
