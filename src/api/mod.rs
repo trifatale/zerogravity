@@ -1,6 +1,7 @@
 //! Axum API server — OpenAI-compatible Responses + Chat Completions endpoints.
 
 mod completions;
+mod gemini;
 mod models;
 mod polling;
 mod responses;
@@ -41,6 +42,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/chat/completions",
             post(completions::handle_completions),
         )
+        .route("/v1/gemini", post(gemini::handle_gemini))
         .route("/v1/models", get(handle_models))
         .route("/v1/sessions", get(handle_list_sessions))
         .route("/v1/sessions/{id}", delete(handle_delete_session))
@@ -59,11 +61,12 @@ pub fn router(state: Arc<AppState>) -> Router {
 async fn handle_root() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "service": "antigravity-openai-proxy",
-        "version": "3.2.0",
+        "version": "3.3.0",
         "runtime": "rust",
         "endpoints": [
             "/v1/chat/completions",
             "/v1/responses",
+            "/v1/gemini",
             "/v1/models",
             "/v1/sessions",
             "/v1/token",

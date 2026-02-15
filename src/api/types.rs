@@ -32,6 +32,12 @@ pub(crate) struct ResponsesRequest {
     pub metadata: Option<serde_json::Value>,
     #[serde(default)]
     pub user: Option<String>,
+    /// Tool definitions (OpenAI format).
+    #[serde(default)]
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// Tool choice: "auto", "required", "none", or {"type":"function","function":{"name":"X"}}.
+    #[serde(default)]
+    pub tool_choice: Option<serde_json::Value>,
 }
 
 /// Chat Completions request (OpenAI-compatible).
@@ -217,6 +223,18 @@ pub fn build_message_output_in_progress(msg_id: &str) -> serde_json::Value {
         "status": "in_progress",
         "role": "assistant",
         "content": [],
+    })
+}
+
+/// Build a function_call output item (OpenAI Responses API format).
+pub fn build_function_call_output(call_id: &str, name: &str, arguments: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "function_call",
+        "id": call_id,
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments,
+        "status": "completed",
     })
 }
 

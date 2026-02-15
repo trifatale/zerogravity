@@ -556,7 +556,24 @@ async fn handle_http_over_tls(
                     || body_str.contains("\"requestType\": \"agent\"");
 
                 if is_agent {
-                    if let Some(modified_body) = super::modify::modify_request(&raw_body) {
+                    // Build ToolContext from store
+                    let tools = store.get_tools().await;
+                    let tool_config = store.get_tool_config().await;
+                    let pending_results = store.take_tool_results().await;
+                    let last_calls = store.get_last_function_calls().await;
+
+                    let tool_ctx = if tools.is_some() || !pending_results.is_empty() {
+                        Some(super::modify::ToolContext {
+                            tools,
+                            tool_config,
+                            pending_results,
+                            last_calls,
+                        })
+                    } else {
+                        None
+                    };
+
+                    if let Some(modified_body) = super::modify::modify_request(&raw_body, tool_ctx.as_ref()) {
                         // Rebuild request_buf: original headers + rechunked modified body
                         let new_chunked = super::modify::rechunk(&modified_body);
                         let mut new_buf = request_buf[..headers_end].to_vec();
@@ -765,6 +782,10 @@ async fn handle_http_over_tls(
                 // Save any captured function calls before consuming the accumulator
                 for fc in &streaming_acc.function_calls {
                     store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
+                }
+                // Also save for history rewriting on tool result turns
+                if !streaming_acc.function_calls.is_empty() {
+                    store.set_last_function_calls(streaming_acc.function_calls.clone()).await;
                 }
                 let usage = streaming_acc.into_usage();
                 store.record_usage(cascade_hint.as_deref(), usage).await;
