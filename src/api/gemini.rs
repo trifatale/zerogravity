@@ -57,6 +57,14 @@ pub(crate) struct GeminiRequest {
     /// Stop sequences.
     #[serde(default, alias = "stopSequences")]
     pub stop_sequences: Option<Vec<String>>,
+    /// Thinking level for Gemini 3 models: "minimal", "low", "medium", "high".
+    /// Maps directly to thinkingConfig.thinkingLevel.
+    #[serde(default, alias = "thinkingLevel")]
+    pub thinking_level: Option<String>,
+    /// Enable Google Search grounding. See Gemini API docs.
+    /// When true, injects {"googleSearch": {}} into tools via MITM.
+    #[serde(default, alias = "googleSearch")]
+    pub google_search: bool,
 }
 
 fn default_timeout() -> u64 {
@@ -130,10 +138,33 @@ pub(crate) async fn handle_gemini(
     // Extract user text
     let user_text = match &body.input {
         serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(arr) => {
+            // Support array input: can be strings or {text: "..."} objects
+            let mut parts: Vec<String> = Vec::new();
+            for item in arr {
+                match item {
+                    serde_json::Value::String(s) => parts.push(s.clone()),
+                    serde_json::Value::Object(obj) => {
+                        if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
+                            parts.push(text.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if parts.is_empty() {
+                return err_response(
+                    StatusCode::BAD_REQUEST,
+                    "Gemini input array contains no text parts".to_string(),
+                    "invalid_request_error",
+                );
+            }
+            parts.join("\n")
+        }
         _ => {
             return err_response(
                 StatusCode::BAD_REQUEST,
-                "Gemini endpoint requires input as a string".to_string(),
+                "Gemini endpoint requires input as a string or array of text parts".to_string(),
                 "invalid_request_error",
             );
         }
@@ -176,9 +207,14 @@ pub(crate) async fn handle_gemini(
             stop_sequences: body.stop_sequences.clone(),
             frequency_penalty: None,
             presence_penalty: None,
+            reasoning_effort: body.thinking_level.clone(),
+            response_mime_type: None,
+            response_schema: None,
+            google_search: body.google_search,
         };
         if gp.temperature.is_some() || gp.top_p.is_some() || gp.top_k.is_some()
             || gp.max_output_tokens.is_some() || gp.stop_sequences.is_some()
+            || gp.reasoning_effort.is_some() || gp.google_search
         {
             state.mitm_store.set_generation_params(gp).await;
         } else {
@@ -443,6 +479,7 @@ async fn gemini_stream(
                         })
                         .collect();
 
+                    let usage_meta = build_usage_metadata(&state.mitm_store, &cascade_id).await;
                     yield Ok::<_, std::convert::Infallible>(Event::default().data(serde_json::to_string(&serde_json::json!({
                         "candidates": [{
                             "content": {
@@ -451,6 +488,7 @@ async fn gemini_stream(
                             },
                             "finishReason": "STOP",
                         }],
+                        "usageMetadata": usage_meta,
                         "modelVersion": model_name,
                     })).unwrap_or_default()));
                     yield Ok(Event::default().data("[DONE]"));
@@ -499,7 +537,8 @@ async fn gemini_stream(
                 // Check completion
                 let complete = state.mitm_store.is_response_complete();
                 if complete && !last_text.is_empty() {
-                    // Final chunk with finishReason
+                    // Final chunk with finishReason + usageMetadata
+                    let usage_meta = build_usage_metadata(&state.mitm_store, &cascade_id).await;
                     yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
                         "candidates": [{
                             "content": {
@@ -508,6 +547,7 @@ async fn gemini_stream(
                             },
                             "finishReason": "STOP",
                         }],
+                        "usageMetadata": usage_meta,
                         "modelVersion": model_name,
                     })).unwrap_or_default()));
                     yield Ok(Event::default().data("[DONE]"));
@@ -570,6 +610,7 @@ async fn gemini_stream(
 
                         // Done check
                         if is_response_done(steps) && !last_text.is_empty() {
+                            let usage_meta = build_usage_metadata(&state.mitm_store, &cascade_id).await;
                             yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
                                 "candidates": [{
                                     "content": {
@@ -578,6 +619,7 @@ async fn gemini_stream(
                                     },
                                     "finishReason": "STOP",
                                 }],
+                                "usageMetadata": usage_meta,
                                 "modelVersion": model_name,
                             })).unwrap_or_default()));
                             yield Ok(Event::default().data("[DONE]"));

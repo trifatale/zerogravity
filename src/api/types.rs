@@ -38,6 +38,17 @@ pub(crate) struct ResponsesRequest {
     /// Tool choice: "auto", "required", "none", or {"type":"function","function":{"name":"X"}}.
     #[serde(default)]
     pub tool_choice: Option<serde_json::Value>,
+    /// Reasoning effort — forwarded as thinkingConfig.thinkingLevel to Google.
+    /// Values: "low", "medium", "high".
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// Maximum number of tool calls allowed per response.
+    #[serde(default)]
+    pub max_tool_calls: Option<u32>,
+    /// Text output format — {format: {type: "json_schema", name: "...", schema: {...}}}.
+    /// When json_schema, injects responseMimeType + responseSchema via MITM.
+    #[serde(default)]
+    pub text: Option<serde_json::Value>,
 }
 
 /// Stream options for Chat Completions (controls usage emission in final chunk).
@@ -85,6 +96,80 @@ pub(crate) struct CompletionRequest {
     /// Presence penalty — forwarded to Google via MITM.
     #[serde(default)]
     pub presence_penalty: Option<f64>,
+    /// Reasoning effort — forwarded as thinkingConfig.thinkingLevel to Google.
+    /// Values: "low", "medium", "high".
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// Stop sequences — forwarded as generationConfig.stopSequences to Google.
+    /// Up to 4 sequences where the API will stop generating further tokens.
+    #[serde(default)]
+    pub stop: Option<StopSequence>,
+    /// Response format — {"type": "json_object"} or {"type": "json_schema", "json_schema": {...}}.
+    /// Injected as responseMimeType (+ responseSchema) in generationConfig via MITM.
+    #[serde(default)]
+    pub response_format: Option<ResponseFormat>,
+    /// Session/conversation ID for multi-turn reuse (custom extension).
+    #[serde(default)]
+    pub conversation: Option<serde_json::Value>,
+    /// Metadata — accepted and ignored (no upstream equivalent).
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
+    /// Number of completions to generate. Each uses a separate cascade (costs N× quota).
+    /// Defaults to 1. Only supported in sync mode; streaming always uses n=1.
+    #[serde(default = "default_n")]
+    pub n: u32,
+    /// Enable Google Search grounding. When true, the model can search the web
+    /// and responses include grounding metadata with search results/citations.
+    #[serde(default)]
+    pub web_search: bool,
+}
+
+fn default_n() -> u32 { 1 }
+
+/// Stop sequence can be a single string or array of strings (OpenAI accepts both).
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+pub(crate) enum StopSequence {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl StopSequence {
+    pub fn into_vec(self) -> Vec<String> {
+        match self {
+            StopSequence::Single(s) => vec![s],
+            StopSequence::Multiple(v) => v,
+        }
+    }
+}
+
+/// Response format for structured output.
+/// Supports:
+/// - `{"type": "json_object"}` — JSON mode (responseMimeType only)
+/// - `{"type": "json_schema", "json_schema": {"name": "...", "schema": {...}}}` — structured output (responseMimeType + responseSchema)
+/// - `{"type": "text"}` — plain text (default, no injection)
+#[derive(Deserialize, Clone)]
+pub(crate) struct ResponseFormat {
+    #[serde(rename = "type")]
+    pub format_type: String,
+    /// JSON schema definition for structured output.
+    /// Only used when format_type is "json_schema".
+    #[serde(default)]
+    pub json_schema: Option<JsonSchemaFormat>,
+}
+
+/// JSON schema structured output format.
+#[derive(Deserialize, Clone)]
+pub(crate) struct JsonSchemaFormat {
+    /// Schema name (for client identification).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The actual JSON schema object — forwarded as Gemini's responseSchema.
+    #[serde(default)]
+    pub schema: Option<serde_json::Value>,
+    /// Whether to enable strict schema adherence.
+    #[serde(default)]
+    pub strict: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -132,7 +217,7 @@ pub(crate) struct ResponsesResponse {
     pub store: bool,
     pub temperature: f64,
     pub text: TextFormat,
-    pub tool_choice: &'static str,
+    pub tool_choice: serde_json::Value,
     pub tools: Vec<serde_json::Value>,
     pub top_p: f64,
     pub truncation: &'static str,
@@ -180,7 +265,16 @@ pub(crate) struct TextFormat {
 #[derive(Serialize, Clone)]
 pub(crate) struct TextFormatInner {
     #[serde(rename = "type")]
-    pub format_type: &'static str,
+    pub format_type: String,
+    /// JSON schema — present when format_type is "json_schema".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The actual schema object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
+    /// Whether strict mode was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 impl Usage {
@@ -220,7 +314,10 @@ impl Default for TextFormat {
     fn default() -> Self {
         Self {
             format: TextFormatInner {
-                format_type: "text",
+                format_type: "text".to_string(),
+                name: None,
+                schema: None,
+                strict: None,
             },
         }
     }
