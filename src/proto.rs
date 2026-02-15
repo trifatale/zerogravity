@@ -116,19 +116,49 @@ pub fn build_init_metadata(
 ///
 /// Field layout:
 ///   1: cascade_id (string)
-///   2: { 1: text } (message)
+///   2: ChatMessage { 1: text, 6: Blob { 1: mime_type, 2: data } }
 ///   3: metadata { 1: client_name, 3: oauth_token, 4: "en", 7: version, 12: client_name }
 ///   5: PlannerConfig { 1: inner_config, 7: { 1: 1 } }
 ///      inner_config contains: f2 (conv mode), f13 (tool config), f15 (model), f21 (ephemeral), f32 (knowledge)
 ///  11: conversation_history = true
+#[allow(dead_code)]
 pub fn build_request(cascade_id: &str, text: &str, oauth_token: &str, model_enum: u32) -> Vec<u8> {
+    build_request_with_image(cascade_id, text, oauth_token, model_enum, None)
+}
+
+/// Image data to embed in the ChatMessage protobuf.
+pub struct ImageData {
+    /// MIME type, e.g. "image/png", "image/jpeg", "image/webp", "image/gif"
+    pub mime_type: String,
+    /// Raw image bytes (NOT base64 — already decoded)
+    pub data: Vec<u8>,
+}
+
+/// Build `SendUserCascadeMessageRequest` with optional image attachment.
+///
+/// When `image` is Some, the ChatMessage includes a Blob field (field 6)
+/// alongside the text (field 1). This matches how the real Antigravity
+/// webview sends images: `ChatMessage { text, blob: { mime_type, data } }`.
+pub fn build_request_with_image(
+    cascade_id: &str,
+    text: &str,
+    oauth_token: &str,
+    model_enum: u32,
+    image: Option<&ImageData>,
+) -> Vec<u8> {
     let mut msg = Vec::with_capacity(256);
 
     // Field 1: cascade_id
     msg.extend(proto_string(1, cascade_id.as_bytes()));
 
-    // Field 2: { field 1: text }
-    msg.extend(proto_message(2, &proto_string(1, text.as_bytes())));
+    // Field 2: ChatMessage { f1: text, f6?: Blob { f1: mime_type, f2: data } }
+    let mut chat_msg = proto_string(1, text.as_bytes());
+    if let Some(img) = image {
+        let mut blob = proto_string(1, img.mime_type.as_bytes());
+        blob.extend(proto_string(2, &img.data));
+        chat_msg.extend(proto_message(6, &blob));
+    }
+    msg.extend(proto_message(2, &chat_msg));
 
     // Field 3: Metadata (Auth + Client ID)
     let mut meta = Vec::new();

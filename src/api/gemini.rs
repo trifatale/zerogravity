@@ -135,11 +135,12 @@ pub(crate) async fn handle_gemini(
         );
     }
 
-    // Extract user text
+    // Extract user text and optional image
+    let mut image: Option<crate::proto::ImageData> = None;
     let user_text = match &body.input {
         serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Array(arr) => {
-            // Support array input: can be strings or {text: "..."} objects
+            // Support array input: strings, {text: "..."}, or {inlineData: {mimeType, data}}
             let mut parts: Vec<String> = Vec::new();
             for item in arr {
                 match item {
@@ -147,6 +148,25 @@ pub(crate) async fn handle_gemini(
                     serde_json::Value::Object(obj) => {
                         if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
                             parts.push(text.to_string());
+                        }
+                        // Gemini-native inlineData format
+                        if image.is_none() {
+                            if let Some(inline) = obj.get("inlineData") {
+                                if let (Some(mime), Some(b64)) = (
+                                    inline["mimeType"].as_str(),
+                                    inline["data"].as_str(),
+                                ) {
+                                    if let Some(img) = super::util::parse_data_uri(
+                                        &format!("data:{mime};base64,{b64}")
+                                    ) {
+                                        image = Some(img);
+                                    }
+                                }
+                            }
+                            // Also support OpenAI-style image_url in Gemini input
+                            if let Some(img) = super::util::extract_image_from_content(item) {
+                                image = Some(img);
+                            }
                         }
                     }
                     _ => {}
@@ -256,7 +276,7 @@ pub(crate) async fn handle_gemini(
     state.mitm_store.set_active_cascade(&cascade_id).await;
     match state
         .backend
-        .send_message(&cascade_id, &user_text, model.model_enum)
+        .send_message_with_image(&cascade_id, &user_text, model.model_enum, image.as_ref())
         .await
     {
         Ok((200, _)) => {
