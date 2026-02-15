@@ -58,7 +58,12 @@ pub(crate) struct CompletionRequest {
 #[derive(Deserialize)]
 pub(crate) struct CompletionMessage {
     pub role: String,
+    #[serde(default)]
     pub content: serde_json::Value,
+    /// Tool calls made by the assistant (for assistant messages)
+    pub tool_calls: Option<Vec<serde_json::Value>>,
+    /// Tool call ID this message is responding to (for tool messages)
+    pub tool_call_id: Option<String>,
 }
 
 fn default_timeout() -> u64 {
