@@ -155,6 +155,7 @@ pub(crate) async fn handle_gemini(
     };
 
     // Send message
+    state.mitm_store.set_active_cascade(&cascade_id).await;
     match state
         .backend
         .send_message(&cascade_id, &user_text, model.model_enum)
