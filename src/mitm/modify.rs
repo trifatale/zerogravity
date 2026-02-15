@@ -85,7 +85,17 @@ pub fn modify_request(body: &[u8], tool_ctx: Option<&ToolContext>) -> Option<Vec
         let before = contents.len();
 
         // Remove messages that are pure Antigravity context injection
+        // IMPORTANT: Never strip messages containing inlineData (images)
         contents.retain(|msg| {
+            // Always keep messages with image/binary data in any part
+            if let Some(parts) = msg["parts"].as_array() {
+                for part in parts {
+                    if part.get("inlineData").is_some() {
+                        return true;
+                    }
+                }
+            }
+
             if let Some(text) = msg["parts"][0]["text"].as_str() {
                 // Strip user_information (OS, workspace paths)
                 if text.starts_with("<user_information>") {
@@ -151,8 +161,16 @@ pub fn modify_request(body: &[u8], tool_ctx: Option<&ToolContext>) -> Option<Vec
             }
         }
 
-        // Remove now-empty messages
+        // Remove now-empty messages (but preserve messages with non-text parts like images)
         contents.retain(|msg| {
+            if let Some(parts) = msg["parts"].as_array() {
+                // Keep if any part has inlineData
+                for part in parts {
+                    if part.get("inlineData").is_some() {
+                        return true;
+                    }
+                }
+            }
             if let Some(text) = msg["parts"][0]["text"].as_str() {
                 !text.trim().is_empty()
             } else {
