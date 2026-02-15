@@ -49,6 +49,10 @@ pub(crate) struct CompletionRequest {
     pub stream: bool,
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// OpenAI-format tool definitions
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// Tool choice: "auto", "none", "required", or {"type":"function","function":{"name":"..."}}
+    pub tool_choice: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
