@@ -474,7 +474,8 @@ pub fn openai_tools_to_gemini(tools: &[Value]) -> Vec<Value> {
                 "description": func["description"],
             });
             if let Some(params) = func.get("parameters") {
-                decl["parameters"] = uppercase_types(params.clone());
+                let cleaned = clean_schema_for_gemini(uppercase_types(params.clone()));
+                decl["parameters"] = cleaned;
             }
             Some(decl)
         })
@@ -485,6 +486,41 @@ pub fn openai_tools_to_gemini(tools: &[Value]) -> Vec<Value> {
     }
 
     vec![serde_json::json!({"functionDeclarations": declarations})]
+}
+
+/// Recursively strip JSON Schema fields that Google's Gemini API doesn't accept.
+/// Known unsupported: $schema, additionalProperties, $ref, $defs, default, examples
+fn clean_schema_for_gemini(mut val: Value) -> Value {
+    const STRIP_KEYS: &[&str] = &[
+        "$schema",
+        "additionalProperties",
+        "$ref",
+        "$defs",
+        "default",
+        "examples",
+        "title",
+    ];
+
+    match &mut val {
+        Value::Object(map) => {
+            for key in STRIP_KEYS {
+                map.remove(*key);
+            }
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                if let Some(v) = map.remove(&key) {
+                    map.insert(key, clean_schema_for_gemini(v));
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                *v = clean_schema_for_gemini(std::mem::take(v));
+            }
+        }
+        _ => {}
+    }
+    val
 }
 
 /// Convert OpenAI tool_choice to Gemini toolConfig format.
