@@ -14,7 +14,7 @@ use tracing::info;
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
 use super::polling::poll_for_response;
-use super::util::{err_response, now_unix};
+use super::util::err_response;
 use super::AppState;
 use crate::mitm::store::PendingToolResult;
 

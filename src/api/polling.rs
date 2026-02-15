@@ -26,6 +26,7 @@ pub(crate) struct PollResult {
     /// Available for both Opus (Anthropic) and Gemini models.
     pub thinking: Option<String>,
     /// Time the model spent thinking, as reported by the LS (e.g. "0.041999832s").
+    #[allow(dead_code)]
     pub thinking_duration: Option<String>,
 }
 
