@@ -78,6 +78,12 @@ pub(crate) async fn handle_completions(
         }
     };
 
+    // Clear any stale tool definitions from other endpoints (e.g. /v1/responses)
+    // to prevent them leaking into completions requests. The completions endpoint
+    // does not support our custom tool call flow, so tools must never be injected.
+    state.mitm_store.clear_tools().await;
+    state.mitm_store.clear_active_function_call();
+
     let token = state.backend.oauth_token().await;
     if token.is_empty() {
         return err_response(

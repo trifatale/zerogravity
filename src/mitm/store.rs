@@ -252,6 +252,11 @@ impl MitmStore {
         self.has_active_function_call.load(Ordering::SeqCst)
     }
 
+    /// Force-clear the active function call flag (used to reset stale state).
+    pub fn clear_active_function_call(&self) {
+        self.has_active_function_call.store(false, Ordering::SeqCst);
+    }
+
     /// Check if there are pending function calls for a cascade.
     pub async fn has_pending_function_calls(&self, cascade_id: &str) -> bool {
         let pending = self.pending_function_calls.read().await;
