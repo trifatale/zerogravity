@@ -551,9 +551,9 @@ async fn handle_http_over_tls(
                 let raw_body = super::modify::dechunk(body_slice);
 
                 // Only modify "agent" requests, not "checkpoint" (LS internal)
-                let is_agent = raw_body
-                    .windows(20)
-                    .any(|w| w == b"\"requestType\":\"agent" || w == b"requestType\":\"agent\"");
+                let body_str = String::from_utf8_lossy(&raw_body);
+                let is_agent = body_str.contains("\"requestType\":\"agent\"")
+                    || body_str.contains("\"requestType\": \"agent\"");
 
                 if is_agent {
                     if let Some(modified_body) = super::modify::modify_request(&raw_body) {

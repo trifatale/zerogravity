@@ -247,7 +247,7 @@ async fn main() {
     // ── Step 5: Start serving ─────────────────────────────────────────────────
     let app = api::router(state.clone());
 
-    print_banner(cli.port, &pid, &https_port, &csrf, &token, &mitm_port_actual);
+    print_banner(cli.port, &pid, &https_port, &csrf, &token, &mitm_port_actual, is_standalone);
     info!("Listening on http://{addr}");
 
     axum::serve(listener, app)
@@ -295,7 +295,7 @@ async fn shutdown_signal() {
     }
 }
 
-fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str, mitm: &Option<(u16, String)>) {
+fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str, mitm: &Option<(u16, String)>, is_standalone: bool) {
     let chrome_major = &*constants::CHROME_MAJOR;
     let ver = crate::constants::antigravity_version();
 
@@ -319,8 +319,9 @@ fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str,
         println!("  \x1b[36m  ca cert\x1b[0m    {ca_path}");
 
         // Check if wrapper is installed
-        let wrapper_installed = check_wrapper_installed();
-        if wrapper_installed {
+        if is_standalone {
+            println!("  \x1b[36m  wrapper\x1b[0m    \x1b[32miptables (standalone)\x1b[0m");
+        } else if check_wrapper_installed() {
             println!("  \x1b[36m  wrapper\x1b[0m    \x1b[32minstalled\x1b[0m");
         } else {
             println!("  \x1b[36m  wrapper\x1b[0m    \x1b[33mnot installed\x1b[0m");
@@ -351,7 +352,9 @@ fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str,
 
     // Setup hints
     if let Some((mitm_port, ca_path)) = mitm {
-        if !check_wrapper_installed() {
+        if is_standalone {
+            // Standalone mode uses iptables UID isolation — no wrapper needed
+        } else if !check_wrapper_installed() {
             println!("  \x1b[1;33m[!]\x1b[0m mitm wrapper not installed");
             println!("      \x1b[2mrun:\x1b[0m  ./scripts/mitm-wrapper.sh install");
             println!("      \x1b[2mor:\x1b[0m   HTTPS_PROXY=http://127.0.0.1:{mitm_port}");

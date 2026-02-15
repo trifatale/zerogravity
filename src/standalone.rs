@@ -143,6 +143,14 @@ impl StandaloneLS {
             env_vars.push(("SSL_CERT_FILE".into(), combined_ca_path));
             env_vars.push(("SSL_CERT_DIR".into(), "/dev/null".into()));
             env_vars.push(("NODE_EXTRA_CA_CERTS".into(), mitm.ca_cert_path.clone()));
+            // Only set HTTPS_PROXY when iptables UID isolation is NOT available.
+            // With iptables, all outbound traffic is transparently redirected at the
+            // kernel level — setting HTTPS_PROXY on top causes double-proxying
+            // (profile picture fetches, etc. break with "lookup http" errors).
+            if !has_ls_user() {
+                env_vars.push(("HTTPS_PROXY".into(), format!("http://{}", mitm.proxy_addr)));
+                env_vars.push(("HTTP_PROXY".into(), format!("http://{}", mitm.proxy_addr)));
+            }
         }
 
         // Check if 'antigravity-ls' user exists for UID-scoped iptables isolation
