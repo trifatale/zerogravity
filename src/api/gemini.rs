@@ -3,17 +3,19 @@
 //! Accepts tools in Gemini `functionDeclarations` format directly,
 //! returns `functionCall` in Gemini format directly.
 //! No OpenAI ↔ Gemini format conversion.
+//! Supports both sync (`stream: false`) and streaming (`stream: true`) modes.
 
 use axum::{
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Json},
+    response::{sse::Event, IntoResponse, Json, Sse},
 };
+use rand::Rng;
 use std::sync::Arc;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
-use super::polling::poll_for_response;
+use super::polling::{extract_response_text, extract_thinking_content, is_response_done, poll_for_response};
 use super::util::err_response;
 use super::AppState;
 use crate::mitm::store::PendingToolResult;
@@ -40,6 +42,21 @@ pub(crate) struct GeminiRequest {
     /// Tool results in Gemini format: [{"functionResponse": {"name": "...", "response": {...}}}]
     #[serde(default)]
     pub tool_results: Option<Vec<serde_json::Value>>,
+    /// Sampling temperature.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    /// Nucleus sampling (topP).
+    #[serde(default, alias = "topP")]
+    pub top_p: Option<f64>,
+    /// Top-K sampling.
+    #[serde(default, alias = "topK")]
+    pub top_k: Option<u32>,
+    /// Max output tokens.
+    #[serde(default, alias = "maxOutputTokens")]
+    pub max_output_tokens: Option<u64>,
+    /// Stop sequences.
+    #[serde(default, alias = "stopSequences")]
+    pub stop_sequences: Option<Vec<String>>,
 }
 
 fn default_timeout() -> u64 {
@@ -51,6 +68,30 @@ fn extract_conversation_id(conv: &Option<serde_json::Value>) -> Option<String> {
         Some(serde_json::Value::String(s)) => Some(s.clone()),
         Some(obj) => obj["id"].as_str().map(|s| s.to_string()),
         None => None,
+    }
+}
+
+/// Build Gemini-format usageMetadata from MITM store.
+async fn build_usage_metadata(
+    store: &crate::mitm::store::MitmStore,
+    cascade_id: &str,
+) -> serde_json::Value {
+    let usage = store.take_usage(cascade_id).await
+        .or(store.take_usage("_latest").await);
+    if let Some(usage) = usage {
+        serde_json::json!({
+            "promptTokenCount": usage.input_tokens,
+            "candidatesTokenCount": usage.output_tokens,
+            "totalTokenCount": usage.input_tokens + usage.output_tokens,
+            "thoughtsTokenCount": usage.thinking_output_tokens,
+            "cachedContentTokenCount": usage.cache_read_input_tokens,
+        })
+    } else {
+        serde_json::json!({
+            "promptTokenCount": 0,
+            "candidatesTokenCount": 0,
+            "totalTokenCount": 0,
+        })
     }
 }
 
@@ -124,6 +165,27 @@ pub(crate) async fn handle_gemini(
         info!(count = results.len(), "Stored Gemini-native tool results for MITM injection");
     }
 
+    // Store generation parameters for MITM injection
+    {
+        use crate::mitm::store::GenerationParams;
+        let gp = GenerationParams {
+            temperature: body.temperature,
+            top_p: body.top_p,
+            top_k: body.top_k,
+            max_output_tokens: body.max_output_tokens,
+            stop_sequences: body.stop_sequences.clone(),
+            frequency_penalty: None,
+            presence_penalty: None,
+        };
+        if gp.temperature.is_some() || gp.top_p.is_some() || gp.top_k.is_some()
+            || gp.max_output_tokens.is_some() || gp.stop_sequences.is_some()
+        {
+            state.mitm_store.set_generation_params(gp).await;
+        } else {
+            state.mitm_store.clear_generation_params().await;
+        }
+    }
+
     // Session/conversation management
     let session_id_str = extract_conversation_id(&body.conversation);
     let cascade_id = if let Some(ref sid) = session_id_str {
@@ -184,6 +246,24 @@ pub(crate) async fn handle_gemini(
         }
     }
 
+    // Dispatch to sync or stream
+    let model_name = model_name.to_string();
+    let timeout = body.timeout;
+    if body.stream {
+        gemini_stream(state, model_name, cascade_id, timeout).await
+    } else {
+        gemini_sync(state, model_name, cascade_id, timeout).await
+    }
+}
+
+// ─── Sync ────────────────────────────────────────────────────────────────────
+
+async fn gemini_sync(
+    state: Arc<AppState>,
+    model_name: String,
+    cascade_id: String,
+    timeout: u64,
+) -> axum::response::Response {
     let has_custom_tools = state.mitm_store.get_tools().await.is_some();
 
     // Clear stale response
@@ -192,7 +272,7 @@ pub(crate) async fn handle_gemini(
     // ── MITM bypass: when tools active, poll MitmStore directly ──
     if has_custom_tools {
         let start = std::time::Instant::now();
-        while start.elapsed().as_secs() < body.timeout {
+        while start.elapsed().as_secs() < timeout {
             // Check for function calls
             let captured = state.mitm_store.take_any_function_calls().await;
             if let Some(ref calls) = captured {
@@ -226,15 +306,32 @@ pub(crate) async fn handle_gemini(
             // Check for completed text response
             if state.mitm_store.is_response_complete() {
                 let text = state.mitm_store.take_response_text().await.unwrap_or_default();
+                let thinking = state.mitm_store.take_thinking_text().await;
+
+                // Guard against stale response_complete with no data
+                if text.is_empty() && thinking.is_none() {
+                    warn!("Gemini sync bypass: stale response_complete — clearing");
+                    state.mitm_store.clear_response_async().await;
+                    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+                    continue;
+                }
+
+                let mut parts: Vec<serde_json::Value> = Vec::new();
+                if let Some(ref t) = thinking {
+                    parts.push(serde_json::json!({"text": t, "thought": true}));
+                }
+                parts.push(serde_json::json!({"text": text}));
+
                 return Json(serde_json::json!({
                     "candidates": [{
                         "content": {
-                            "parts": [{"text": text}],
+                            "parts": parts,
                             "role": "model",
                         },
                         "finishReason": "STOP",
                     }],
                     "modelVersion": model_name,
+                    "usageMetadata": build_usage_metadata(&state.mitm_store, &cascade_id).await,
                 }))
                 .into_response();
             }
@@ -253,8 +350,7 @@ pub(crate) async fn handle_gemini(
     }
 
     // ── Normal LS path (no custom tools) ──
-    // Poll for response
-    let poll_result = poll_for_response(&state, &cascade_id, body.timeout).await;
+    let poll_result = poll_for_response(&state, &cascade_id, timeout).await;
 
     // Check for captured function calls — return in Gemini format
     let captured_tool_calls = state.mitm_store.take_any_function_calls().await;
@@ -287,20 +383,233 @@ pub(crate) async fn handle_gemini(
                 "finishReason": "STOP",
             }],
             "modelVersion": model_name,
+            "usageMetadata": build_usage_metadata(&state.mitm_store, &cascade_id).await,
         }))
         .into_response();
     }
 
-    // Normal text response
+    // Normal text response — include thinking if present
+    let mut parts: Vec<serde_json::Value> = Vec::new();
+    if let Some(ref thinking) = poll_result.thinking {
+        parts.push(serde_json::json!({"text": thinking, "thought": true}));
+    }
+    parts.push(serde_json::json!({"text": poll_result.text}));
+
     Json(serde_json::json!({
         "candidates": [{
             "content": {
-                "parts": [{"text": poll_result.text}],
+                "parts": parts,
                 "role": "model",
             },
             "finishReason": "STOP",
         }],
         "modelVersion": model_name,
+        "usageMetadata": build_usage_metadata(&state.mitm_store, &cascade_id).await,
     }))
     .into_response()
+}
+
+// ─── Streaming ───────────────────────────────────────────────────────────────
+
+async fn gemini_stream(
+    state: Arc<AppState>,
+    model_name: String,
+    cascade_id: String,
+    timeout: u64,
+) -> axum::response::Response {
+    let stream = async_stream::stream! {
+        let start = std::time::Instant::now();
+        let mut last_text = String::new();
+        let mut last_thinking = String::new();
+        let has_custom_tools = state.mitm_store.get_tools().await.is_some();
+
+        // Clear stale response
+        state.mitm_store.clear_response_async().await;
+
+        while start.elapsed().as_secs() < timeout {
+            // ── Check for MITM-captured function calls FIRST ──
+            let captured = state.mitm_store.take_any_function_calls().await;
+            if let Some(ref calls) = captured {
+                if !calls.is_empty() {
+                    let parts: Vec<serde_json::Value> = calls
+                        .iter()
+                        .map(|fc| {
+                            serde_json::json!({
+                                "functionCall": {
+                                    "name": fc.name,
+                                    "args": fc.args,
+                                }
+                            })
+                        })
+                        .collect();
+
+                    yield Ok::<_, std::convert::Infallible>(Event::default().data(serde_json::to_string(&serde_json::json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": parts,
+                                "role": "model",
+                            },
+                            "finishReason": "STOP",
+                        }],
+                        "modelVersion": model_name,
+                    })).unwrap_or_default()));
+                    yield Ok(Event::default().data("[DONE]"));
+                    return;
+                }
+            }
+
+            // ── MITM bypass path (custom tools active) ──
+            if has_custom_tools {
+                // Stream thinking
+                if let Some(tc) = state.mitm_store.peek_thinking_text().await {
+                    if tc.len() > last_thinking.len() {
+                        let delta = tc[last_thinking.len()..].to_string();
+                        last_thinking = tc;
+
+                        yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{"text": delta, "thought": true}],
+                                    "role": "model",
+                                },
+                            }],
+                            "modelVersion": model_name,
+                        })).unwrap_or_default()));
+                    }
+                }
+
+                // Stream text
+                if let Some(text) = state.mitm_store.peek_response_text().await {
+                    if !text.is_empty() && text.len() > last_text.len() {
+                        let delta = &text[last_text.len()..];
+
+                        yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{"text": delta}],
+                                    "role": "model",
+                                },
+                            }],
+                            "modelVersion": model_name,
+                        })).unwrap_or_default()));
+                        last_text = text;
+                    }
+                }
+
+                // Check completion
+                let complete = state.mitm_store.is_response_complete();
+                if complete && !last_text.is_empty() {
+                    // Final chunk with finishReason
+                    yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [{"text": ""}],
+                                "role": "model",
+                            },
+                            "finishReason": "STOP",
+                        }],
+                        "modelVersion": model_name,
+                    })).unwrap_or_default()));
+                    yield Ok(Event::default().data("[DONE]"));
+                    return;
+                } else if complete && last_text.is_empty() && last_thinking.is_empty() {
+                    // Stale state — clear and retry
+                    warn!("Gemini stream bypass: stale response_complete — clearing");
+                    state.mitm_store.clear_response_async().await;
+                }
+
+                let poll_ms: u64 = rand::thread_rng().gen_range(150..300);
+                tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
+                continue;
+            }
+
+            // ── Normal LS path (no custom tools) ──
+            if let Ok((status, data)) = state.backend.get_steps(&cascade_id).await {
+                if status == 200 {
+                    if let Some(steps) = data["steps"].as_array() {
+                        // Stream thinking
+                        if let Some(tc) = extract_thinking_content(steps) {
+                            if tc.len() > last_thinking.len() {
+                                let delta = tc[last_thinking.len()..].to_string();
+                                last_thinking = tc;
+
+                                yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                                    "candidates": [{
+                                        "content": {
+                                            "parts": [{"text": delta, "thought": true}],
+                                            "role": "model",
+                                        },
+                                    }],
+                                    "modelVersion": model_name,
+                                })).unwrap_or_default()));
+                            }
+                        }
+
+                        // Stream text
+                        let text = extract_response_text(steps);
+                        if !text.is_empty() && text.len() > last_text.len() {
+                            let delta = if text.starts_with(&*last_text) {
+                                &text[last_text.len()..]
+                            } else {
+                                &text
+                            };
+
+                            if !delta.is_empty() {
+                                yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                                    "candidates": [{
+                                        "content": {
+                                            "parts": [{"text": delta}],
+                                            "role": "model",
+                                        },
+                                    }],
+                                    "modelVersion": model_name,
+                                })).unwrap_or_default()));
+                                last_text = text.to_string();
+                            }
+                        }
+
+                        // Done check
+                        if is_response_done(steps) && !last_text.is_empty() {
+                            yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+                                "candidates": [{
+                                    "content": {
+                                        "parts": [{"text": ""}],
+                                        "role": "model",
+                                    },
+                                    "finishReason": "STOP",
+                                }],
+                                "modelVersion": model_name,
+                            })).unwrap_or_default()));
+                            yield Ok(Event::default().data("[DONE]"));
+                            return;
+                        }
+                    }
+                }
+            }
+
+            let poll_ms: u64 = rand::thread_rng().gen_range(200..350);
+            tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
+        }
+
+        // Timeout
+        yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+            "candidates": [{
+                "content": {
+                    "parts": [{"text": if last_text.is_empty() { "[Timeout]" } else { "" }}],
+                    "role": "model",
+                },
+                "finishReason": "STOP",
+            }],
+            "modelVersion": model_name,
+        })).unwrap_or_default()));
+        yield Ok(Event::default().data("[DONE]"));
+    };
+
+    Sse::new(stream)
+        .keep_alive(
+            axum::response::sse::KeepAlive::new()
+                .interval(std::time::Duration::from_secs(15))
+                .text(""),
+        )
+        .into_response()
 }

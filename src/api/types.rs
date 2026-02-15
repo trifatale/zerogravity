@@ -40,6 +40,14 @@ pub(crate) struct ResponsesRequest {
     pub tool_choice: Option<serde_json::Value>,
 }
 
+/// Stream options for Chat Completions (controls usage emission in final chunk).
+#[derive(Deserialize, Default)]
+pub(crate) struct StreamOptions {
+    /// When true, emit a final chunk with usage statistics before [DONE].
+    #[serde(default)]
+    pub include_usage: bool,
+}
+
 /// Chat Completions request (OpenAI-compatible).
 #[derive(Deserialize)]
 pub(crate) struct CompletionRequest {
@@ -53,6 +61,30 @@ pub(crate) struct CompletionRequest {
     pub tools: Option<Vec<serde_json::Value>>,
     /// Tool choice: "auto", "none", "required", or {"type":"function","function":{"name":"..."}}
     pub tool_choice: Option<serde_json::Value>,
+    /// Stream options — controls whether usage is emitted in the final streaming chunk.
+    #[serde(default)]
+    pub stream_options: Option<StreamOptions>,
+    /// Sampling temperature — forwarded to Google via MITM generationConfig injection.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    /// Nucleus sampling — forwarded to Google via MITM.
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    /// Max tokens — forwarded to Google as maxOutputTokens via MITM.
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    /// Max completion tokens — forwarded to Google as maxOutputTokens via MITM.
+    #[serde(default)]
+    pub max_completion_tokens: Option<u64>,
+    /// User identifier — accepted, not used.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// Frequency penalty — forwarded to Google via MITM.
+    #[serde(default)]
+    pub frequency_penalty: Option<f64>,
+    /// Presence penalty — forwarded to Google via MITM.
+    #[serde(default)]
+    pub presence_penalty: Option<f64>,
 }
 
 #[derive(Deserialize)]
