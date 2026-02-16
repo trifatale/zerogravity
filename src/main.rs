@@ -49,6 +49,11 @@ struct Cli {
     /// Disable standalone LS — attach to the real running LS instead
     #[arg(long)]
     no_standalone: bool,
+
+    /// Headless mode — no running Antigravity app required.
+    /// Generates its own CSRF, disables extension server, uses HTTPS_PROXY for MITM.
+    #[arg(long)]
+    headless: bool,
 }
 
 #[tokio::main]
@@ -104,13 +109,20 @@ async fn main() {
     };
 
     // ── Step 2: Backend discovery (or standalone LS spawn) ─────────────────────
-    let standalone_ls = if !cli.no_standalone {
-        // Standalone mode: discover main LS config, spawn our own
-        let main_config = match standalone::discover_main_ls_config() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("Fatal: {e}");
-                std::process::exit(1);
+    // --headless implies standalone mode
+    let standalone_ls = if cli.headless || !cli.no_standalone {
+        // Get LS config: headless generates its own, normal steals from running LS
+        let main_config = if cli.headless {
+            info!("Headless mode: generating self-contained config");
+            standalone::generate_standalone_config()
+        } else {
+            match standalone::discover_main_ls_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Fatal: {e}");
+                    eprintln!("Hint: start Antigravity first, or use --headless for full independence");
+                    std::process::exit(1);
+                }
             }
         };
         // Build MITM config if MITM is enabled
@@ -127,7 +139,7 @@ async fn main() {
             None
         };
 
-        let ls = match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref()) {
+        let mut ls = match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref(), cli.headless) {
             Ok(ls) => ls,
             Err(e) => {
                 eprintln!("Fatal: failed to spawn standalone LS: {e}");

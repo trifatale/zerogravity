@@ -35,9 +35,17 @@ pub async fn warmup_sequence(backend: &Backend) {
     ];
 
     for (method, body) in calls {
-        match backend.call_json(method, body).await {
-            Ok((status, _)) => debug!("Warmup {method}: {status}"),
-            Err(e) => warn!("Warmup {method} failed: {e}"),
+        // Timeout per call — in headless mode, the LS can't reach Google's API
+        // so these would hang forever without a timeout. Warmup is best-effort.
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            backend.call_json(method, body),
+        )
+        .await
+        {
+            Ok(Ok((status, _))) => debug!("Warmup {method}: {status}"),
+            Ok(Err(e)) => warn!("Warmup {method} failed: {e}"),
+            Err(_) => warn!("Warmup {method} timed out"),
         }
         // Small delay between calls — real webview doesn't blast them instantly
         let delay = rand::thread_rng().gen_range(50..200);
