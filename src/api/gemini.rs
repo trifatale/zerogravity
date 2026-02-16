@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
 use super::polling::{extract_response_text, extract_thinking_content, is_response_done, poll_for_response};
-use super::util::err_response;
+use super::util::{err_response, upstream_err_response};
 use super::AppState;
 use crate::mitm::store::PendingToolResult;
 
@@ -332,8 +332,9 @@ async fn gemini_sync(
 ) -> axum::response::Response {
     let has_custom_tools = state.mitm_store.get_tools().await.is_some();
 
-    // Clear stale response
+    // Clear stale response and upstream errors
     state.mitm_store.clear_response_async().await;
+    state.mitm_store.clear_upstream_error().await;
 
     // ── MITM bypass: when tools active, poll MitmStore directly ──
     if has_custom_tools {
@@ -417,6 +418,9 @@ async fn gemini_sync(
 
     // ── Normal LS path (no custom tools) ──
     let poll_result = poll_for_response(&state, &cascade_id, timeout).await;
+    if let Some(ref err) = poll_result.upstream_error {
+        return upstream_err_response(err);
+    }
 
     // Check for captured function calls — return in Gemini format
     let captured_tool_calls = state.mitm_store.take_any_function_calls().await;

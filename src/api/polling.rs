@@ -28,6 +28,8 @@ pub(crate) struct PollResult {
     /// Time the model spent thinking, as reported by the LS (e.g. "0.041999832s").
     #[allow(dead_code)]
     pub thinking_duration: Option<String>,
+    /// Upstream error from Google's API, captured by MITM.
+    pub upstream_error: Option<crate::mitm::store::UpstreamError>,
 }
 
 /// Extract the response text from steps — scans in REVERSE to find the latest response.
@@ -190,6 +192,23 @@ pub(crate) async fn poll_for_response(
     let mut last_step_count: usize = 0;
 
     while start.elapsed().as_secs() < timeout {
+        // Check for upstream errors from MITM (Google API errors)
+        if let Some(err) = state.mitm_store.take_upstream_error().await {
+            warn!(
+                "Upstream error on cascade {short_id}: HTTP {} — {}",
+                err.status,
+                err.message.as_deref().unwrap_or("unknown")
+            );
+            return PollResult {
+                text: String::new(),
+                usage: None,
+                thinking_signature: None,
+                thinking: None,
+                thinking_duration: None,
+                upstream_error: Some(err),
+            };
+        }
+
         if let Ok((status, data)) = state.backend.get_steps(cascade_id).await {
             if status == 200 {
                 if let Some(steps) = data["steps"].as_array() {
@@ -249,7 +268,7 @@ pub(crate) async fn poll_for_response(
                                     if thinking_signature.is_some() { ", has sig" } else { "" }
                                 );
                             }
-                            return PollResult { text, usage, thinking_signature, thinking, thinking_duration };
+                            return PollResult { text, usage, thinking_signature, thinking, thinking_duration, upstream_error: None };
                         }
                     }
 
@@ -274,7 +293,7 @@ pub(crate) async fn poll_for_response(
                                             elapsed,
                                             text.len()
                                         );
-                                        return PollResult { text, usage, thinking_signature, thinking, thinking_duration };
+                                        return PollResult { text, usage, thinking_signature, thinking, thinking_duration, upstream_error: None };
                                     }
                                 }
                             }
@@ -295,5 +314,6 @@ pub(crate) async fn poll_for_response(
         thinking_signature: None,
         thinking: None,
         thinking_duration: None,
+        upstream_error: None,
     }
 }

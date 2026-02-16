@@ -17,7 +17,7 @@ use tracing::{info, warn};
 
 use super::models::{lookup_model, MODELS};
 use super::polling::poll_for_response;
-use super::util::err_response;
+use super::util::{err_response, upstream_err_response};
 use super::AppState;
 
 /// Search request body.
@@ -181,6 +181,9 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
 
     // Poll for response
     let poll_result = poll_for_response(&state, &cascade_id, body.timeout).await;
+    if let Some(ref err) = poll_result.upstream_error {
+        return upstream_err_response(err);
+    }
 
     // Extract grounding metadata
     let grounding = state.mitm_store.take_grounding().await;
