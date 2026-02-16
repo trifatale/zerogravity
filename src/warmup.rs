@@ -15,8 +15,30 @@ use tracing::{debug, info, warn};
 ///
 /// Called BEFORE accepting any API requests. Each call is fire-and-forget
 /// (we don't care if some fail — the LS might not support all methods).
-pub async fn warmup_sequence(backend: &Backend) {
+pub async fn warmup_sequence(backend: &Backend, headless: bool) {
     info!("Running webview warmup sequence...");
+
+    // ── CRITICAL: Set detect_and_use_proxy BEFORE any API-triggering call ──
+    // The LS creates its HTTP transport lazily on the first API call.
+    // If we set ENABLED before that, the LS will honor HTTPS_PROXY env var,
+    // routing API traffic through the MITM proxy without iptables/sudo.
+    if headless {
+        let settings_body = serde_json::json!({
+            "userSettings": {
+                "detectAndUseProxy": 1  // DETECT_AND_USE_PROXY_ENABLED
+            }
+        });
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            backend.call_json("SetUserSettings", &settings_body),
+        )
+        .await
+        {
+            Ok(Ok((status, _))) => info!("SetUserSettings (detect_and_use_proxy=ENABLED): {status}"),
+            Ok(Err(e)) => warn!("SetUserSettings failed: {e}"),
+            Err(_) => warn!("SetUserSettings timed out"),
+        }
+    }
 
     let calls: &[(&str, serde_json::Value)] = &[
         ("GetStatus", serde_json::json!({})),

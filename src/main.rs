@@ -50,10 +50,15 @@ struct Cli {
     #[arg(long)]
     no_standalone: bool,
 
-    /// Headless mode — no running Antigravity app required.
+    /// Headless mode (DEFAULT) — no running Antigravity app required.
     /// Generates its own CSRF, disables extension server, uses HTTPS_PROXY for MITM.
-    #[arg(long)]
+    /// Use --no-headless or --classic to attach to a running Antigravity instance instead.
+    #[arg(long, default_value_t = true)]
     headless: bool,
+
+    /// Classic mode — requires a running Antigravity app. Alias for --no-headless.
+    #[arg(long, conflicts_with = "headless")]
+    classic: bool,
 }
 
 #[tokio::main]
@@ -75,6 +80,7 @@ async fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();
+    let headless = cli.headless && !cli.classic;
 
     // Flag > env var > default (warn)
     let log_level = if cli.debug {
@@ -97,22 +103,76 @@ async fn main() {
         .with_env_filter(filter)
         .init();
 
-    // ── Step 1: Bind main port FIRST (fail fast, before spawning anything) ────
+    // ── Step 1: Bind main port (auto-kill stale process if needed) ─────────────
     let addr = format!("127.0.0.1:{}", cli.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
-        Err(e) => {
-            eprintln!("Fatal: cannot bind to {addr}: {e}");
-            eprintln!("Hint: kill $(lsof -ti:{}) 2>/dev/null", cli.port);
-            std::process::exit(1);
+        Err(_) => {
+            // Port in use — try to kill whatever's holding it
+            eprintln!("  Port {} in use, killing stale process...", cli.port);
+            let _ = std::process::Command::new("sh")
+                .args(["-c", &format!("kill $(lsof -ti:{}) 2>/dev/null; sleep 0.3", cli.port)])
+                .status();
+            // Also kill any leftover standalone LS processes
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", "language_server_linux.*antigravity-standalone"])
+                .status();
+            // Retry once
+            match tokio::net::TcpListener::bind(&addr).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("Fatal: cannot bind to {addr} even after kill: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
     };
 
-    // ── Step 2: Backend discovery (or standalone LS spawn) ─────────────────────
+    // ── Step 2: MITM proxy (must be running BEFORE LS spawn in headless) ──────
+    // In headless mode, the LS is configured with HTTPS_PROXY pointing at our
+    // MITM proxy, so it must be listening before the LS tries to connect.
+    let mitm_store = MitmStore::new();
+    let (mitm_port_actual, mitm_handle) = if !cli.no_mitm {
+        let data_dir = dirs_data_dir();
+        match mitm::ca::MitmCa::load_or_generate(&data_dir) {
+            Ok(ca) => {
+                let ca = Arc::new(ca);
+                let ca_pem = ca.ca_pem_path.display().to_string();
+                let config = mitm::proxy::MitmConfig {
+                    port: cli.mitm_port,
+                    modify_requests: true,
+                };
+                match mitm::proxy::run(ca, mitm_store.clone(), config).await {
+                    Ok((port, handle)) => {
+                        info!(port, ca = %ca_pem, "MITM proxy started");
+                        // Write actual port to file for wrapper script discovery
+                        let port_file = data_dir.join("mitm-port");
+                        if let Err(e) = std::fs::write(&port_file, port.to_string()) {
+                            warn!("Failed to write MITM port file: {e}");
+                        }
+                        (Some((port, ca_pem)), Some(handle))
+                    }
+                    Err(e) => {
+                        warn!("MITM proxy failed to start: {e}");
+                        (None, None)
+                    }
+                }
+            }
+            Err(e) => {
+                warn!("MITM CA generation failed: {e}");
+                (None, None)
+            }
+        }
+    } else {
+        info!("MITM proxy disabled (--no-mitm)");
+        (None, None)
+    };
+
+    // ── Step 3: Backend discovery (or standalone LS spawn) ─────────────────────
     // --headless implies standalone mode
-    let standalone_ls = if cli.headless || !cli.no_standalone {
+    let standalone_ls = if headless || !cli.no_standalone {
         // Get LS config: headless generates its own, normal steals from running LS
-        let main_config = if cli.headless {
+        let main_config = if headless {
             info!("Headless mode: generating self-contained config");
             standalone::generate_standalone_config()
         } else {
@@ -120,26 +180,26 @@ async fn main() {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("Fatal: {e}");
-                    eprintln!("Hint: start Antigravity first, or use --headless for full independence");
+                    eprintln!("Hint: start Antigravity first, or remove --classic to use headless mode");
                     std::process::exit(1);
                 }
             }
         };
-        // Build MITM config if MITM is enabled
-        let mitm_cfg = if !cli.no_mitm {
+        // Build MITM config using the actual MITM port (not just the CLI default)
+        let mitm_cfg = if let Some((mitm_port, _)) = &mitm_port_actual {
             let ca_path = dirs_data_dir()
                 .join("mitm-ca.pem")
                 .to_string_lossy()
                 .to_string();
             Some(standalone::StandaloneMitmConfig {
-                proxy_addr: format!("http://127.0.0.1:{}", cli.mitm_port),
+                proxy_addr: format!("http://127.0.0.1:{}", mitm_port),
                 ca_cert_path: ca_path,
             })
         } else {
             None
         };
 
-        let mut ls = match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref(), cli.headless) {
+        let mut ls = match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref(), headless) {
             Ok(ls) => ls,
             Err(e) => {
                 eprintln!("Fatal: failed to spawn standalone LS: {e}");
@@ -197,46 +257,8 @@ async fn main() {
 
     let (pid, https_port, csrf, token) = backend.info().await;
 
-    // ── Step 3: MITM proxy (after port is secured) ────────────────────────────
-    let mitm_store = MitmStore::new();
-    let (mitm_port_actual, mitm_handle) = if !cli.no_mitm {
-        let data_dir = dirs_data_dir();
-        match mitm::ca::MitmCa::load_or_generate(&data_dir) {
-            Ok(ca) => {
-                let ca = Arc::new(ca);
-                let ca_pem = ca.ca_pem_path.display().to_string();
-                let config = mitm::proxy::MitmConfig {
-                    port: cli.mitm_port,
-                    modify_requests: true,
-                };
-                match mitm::proxy::run(ca, mitm_store.clone(), config).await {
-                    Ok((port, handle)) => {
-                        info!(port, ca = %ca_pem, "MITM proxy started");
-                        // Write actual port to file for wrapper script discovery
-                        let port_file = data_dir.join("mitm-port");
-                        if let Err(e) = std::fs::write(&port_file, port.to_string()) {
-                            warn!("Failed to write MITM port file: {e}");
-                        }
-                        (Some((port, ca_pem)), Some(handle))
-                    }
-                    Err(e) => {
-                        warn!("MITM proxy failed to start: {e}");
-                        (None, None)
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("MITM CA generation failed: {e}");
-                (None, None)
-            }
-        }
-    } else {
-        info!("MITM proxy disabled (--no-mitm)");
-        (None, None)
-    };
-
     // ── Step 4: Warmup + heartbeat ────────────────────────────────────────────
-    warmup::warmup_sequence(&backend).await;
+    warmup::warmup_sequence(&backend, headless).await;
     let heartbeat_handle = warmup::start_heartbeat(Arc::clone(&backend));
 
     // ── Step 4b: Quota monitor ────────────────────────────────────────────────
