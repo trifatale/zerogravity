@@ -2,11 +2,11 @@
 //!
 //! The MITM proxy writes usage data here; the API handlers read from it.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::RwLock;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 /// Token usage from an intercepted API response.
@@ -342,7 +342,9 @@ impl MitmStore {
 
     /// Record a captured function call from Google's response.
     pub async fn record_function_call(&self, cascade_id: Option<&str>, fc: CapturedFunctionCall) {
-        let key = cascade_id.map(|s| s.to_string()).unwrap_or_else(|| "_latest".to_string());
+        let key = cascade_id
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "_latest".to_string());
         info!(
             cascade = %key,
             tool = %fc.name,
@@ -376,7 +378,6 @@ impl MitmStore {
     pub fn clear_awaiting_tool_result(&self) {
         self.awaiting_tool_result.store(false, Ordering::SeqCst);
     }
-
 
     /// Take any pending function calls (ignoring cascade ID).
     pub async fn take_any_function_calls(&self) -> Option<Vec<CapturedFunctionCall>> {
@@ -457,8 +458,6 @@ impl MitmStore {
 
     // ── Direct response capture (bypass LS) ──────────────────────────────
 
-
-
     /// Set (replace) the captured response text.
     pub async fn set_response_text(&self, text: &str) {
         *self.captured_response_text.write().await = Some(text.to_string());
@@ -483,8 +482,6 @@ impl MitmStore {
     pub fn is_response_complete(&self) -> bool {
         self.response_complete.load(Ordering::SeqCst)
     }
-
-
 
     /// Async version of clear_response.
     pub async fn clear_response_async(&self) {

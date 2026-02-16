@@ -24,7 +24,10 @@ use tracing::{info, warn};
 use mitm::store::MitmStore;
 
 #[derive(Parser)]
-#[command(name = "antigravity-proxy", about = "Antigravity OpenAI Proxy (stealth)")]
+#[command(
+    name = "antigravity-proxy",
+    about = "Antigravity OpenAI Proxy (stealth)"
+)]
 struct Cli {
     /// Port to listen on
     #[arg(long, default_value_t = 8741)]
@@ -93,15 +96,12 @@ async fn main() {
     };
 
     let filter = if log_level.is_empty() {
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "warn".into())
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())
     } else {
         tracing_subscriber::EnvFilter::new(log_level)
     };
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .init();
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     // ── Step 1: Bind main port (auto-kill stale process if needed) ─────────────
     let addr = format!("127.0.0.1:{}", cli.port);
@@ -111,7 +111,10 @@ async fn main() {
             // Port in use — try to kill whatever's holding it
             eprintln!("  Port {} in use, killing stale process...", cli.port);
             let _ = std::process::Command::new("sh")
-                .args(["-c", &format!("kill $(lsof -ti:{}) 2>/dev/null; sleep 0.3", cli.port)])
+                .args([
+                    "-c",
+                    &format!("kill $(lsof -ti:{}) 2>/dev/null; sleep 0.3", cli.port),
+                ])
                 .status();
             // Also kill any leftover standalone LS processes
             let _ = std::process::Command::new("pkill")
@@ -180,7 +183,9 @@ async fn main() {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("Fatal: {e}");
-                    eprintln!("Hint: start Antigravity first, or remove --classic to use headless mode");
+                    eprintln!(
+                        "Hint: start Antigravity first, or remove --classic to use headless mode"
+                    );
                     std::process::exit(1);
                 }
             }
@@ -199,13 +204,14 @@ async fn main() {
             None
         };
 
-        let mut ls = match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref(), headless) {
-            Ok(ls) => ls,
-            Err(e) => {
-                eprintln!("Fatal: failed to spawn standalone LS: {e}");
-                std::process::exit(1);
-            }
-        };
+        let mut ls =
+            match standalone::StandaloneLS::spawn(&main_config, mitm_cfg.as_ref(), headless) {
+                Ok(ls) => ls,
+                Err(e) => {
+                    eprintln!("Fatal: failed to spawn standalone LS: {e}");
+                    std::process::exit(1);
+                }
+            };
         // Wait for it to be ready
         let rt_ls_port = ls.port;
         let rt_ls_csrf = ls.csrf.clone();
@@ -294,7 +300,15 @@ async fn main() {
     // ── Step 5: Start serving ─────────────────────────────────────────────────
     let app = api::router(state.clone());
 
-    print_banner(cli.port, &pid, &https_port, &csrf, &token, &mitm_port_actual, is_standalone);
+    print_banner(
+        cli.port,
+        &pid,
+        &https_port,
+        &csrf,
+        &token,
+        &mitm_port_actual,
+        is_standalone,
+    );
     info!("Listening on http://{addr}");
 
     axum::serve(listener, app)
@@ -349,7 +363,15 @@ async fn shutdown_signal() {
     }
 }
 
-fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str, mitm: &Option<(u16, String)>, is_standalone: bool) {
+fn print_banner(
+    port: u16,
+    pid: &str,
+    https_port: &str,
+    csrf: &str,
+    token: &str,
+    mitm: &Option<(u16, String)>,
+    is_standalone: bool,
+) {
     let chrome_major = &*constants::CHROME_MAJOR;
     let ver = crate::constants::antigravity_version();
 
@@ -401,7 +423,11 @@ fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str,
     println!();
 
     // Status line
-    let mitm_tag = if mitm.is_some() { "\x1b[32mmitm\x1b[0m" } else { "\x1b[31mmitm\x1b[0m" };
+    let mitm_tag = if mitm.is_some() {
+        "\x1b[32mmitm\x1b[0m"
+    } else {
+        "\x1b[31mmitm\x1b[0m"
+    };
     println!("  \x1b[2mstealth:\x1b[0m \x1b[32mwarmup\x1b[0m \x1b[32mheartbeat\x1b[0m \x1b[32mjitter\x1b[0m {mitm_tag}");
     println!();
 
@@ -421,7 +447,9 @@ fn print_banner(port: u16, pid: &str, https_port: &str, csrf: &str, token: &str,
     if token == "NOT SET" {
         println!("  \x1b[1;33m[!]\x1b[0m no oauth token");
         println!("      export ANTIGRAVITY_OAUTH_TOKEN=ya29.xxx");
-        println!("      curl -X POST http://127.0.0.1:{port}/v1/token -d '{{\"token\":\"ya29.xxx\"}}'");
+        println!(
+            "      curl -X POST http://127.0.0.1:{port}/v1/token -d '{{\"token\":\"ya29.xxx\"}}'"
+        );
         println!("      echo 'ya29.xxx' > ~/.config/antigravity-proxy-token");
         println!();
     }
@@ -476,5 +504,7 @@ fn find_ls_binary_path() -> Option<String> {
 /// Get the data directory for storing MITM CA cert/key.
 fn dirs_data_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    std::path::PathBuf::from(home).join(".config").join("antigravity-proxy")
+    std::path::PathBuf::from(home)
+        .join(".config")
+        .join("antigravity-proxy")
 }

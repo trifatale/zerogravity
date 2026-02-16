@@ -84,14 +84,8 @@ pub(crate) fn extract_model_usage(steps: &[serde_json::Value]) -> Option<ModelUs
                 return Some(ModelUsage {
                     input_tokens: input,
                     output_tokens: output,
-                    api_provider: usage["apiProvider"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string(),
-                    model: usage["model"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string(),
+                    api_provider: usage["apiProvider"].as_str().unwrap_or("").to_string(),
+                    model: usage["model"].as_str().unwrap_or("").to_string(),
                 });
             }
         }
@@ -263,23 +257,36 @@ pub(crate) async fn poll_for_response(
                             } else {
                                 info!(
                                     "Response done ({short_id}), {:.1}s, {} chars (no usage){}{}",
-                                    elapsed, text.len(),
-                                    thinking.as_ref().map_or(String::new(), |t| format!(", thinking: {} chars", t.len())),
-                                    if thinking_signature.is_some() { ", has sig" } else { "" }
+                                    elapsed,
+                                    text.len(),
+                                    thinking.as_ref().map_or(String::new(), |t| format!(
+                                        ", thinking: {} chars",
+                                        t.len()
+                                    )),
+                                    if thinking_signature.is_some() {
+                                        ", has sig"
+                                    } else {
+                                        ""
+                                    }
                                 );
                             }
-                            return PollResult { text, usage, thinking_signature, thinking, thinking_duration, upstream_error: None };
+                            return PollResult {
+                                text,
+                                usage,
+                                thinking_signature,
+                                thinking,
+                                thinking_duration,
+                                upstream_error: None,
+                            };
                         }
                     }
 
                     // Fallback: check trajectory IDLE status (catches edge cases)
                     // Only check every 5th poll to reduce network calls
                     if step_count > 4 && step_count % 5 == 0 {
-                        if let Ok((ts, td)) = state.backend.get_trajectory(cascade_id).await
-                        {
+                        if let Ok((ts, td)) = state.backend.get_trajectory(cascade_id).await {
                             if ts == 200 {
-                                let run_status =
-                                    td["status"].as_str().unwrap_or("");
+                                let run_status = td["status"].as_str().unwrap_or("");
                                 if run_status.contains("IDLE") {
                                     let text = extract_response_text(steps);
                                     if !text.is_empty() {
@@ -293,7 +300,14 @@ pub(crate) async fn poll_for_response(
                                             elapsed,
                                             text.len()
                                         );
-                                        return PollResult { text, usage, thinking_signature, thinking, thinking_duration, upstream_error: None };
+                                        return PollResult {
+                                            text,
+                                            usage,
+                                            thinking_signature,
+                                            thinking,
+                                            thinking_duration,
+                                            upstream_error: None,
+                                        };
                                     }
                                 }
                             }

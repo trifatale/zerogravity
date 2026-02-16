@@ -93,9 +93,8 @@ impl QuotaStore {
             // Initial poll immediately.
             self.poll_once(&backend).await;
 
-            let mut interval = tokio::time::interval(
-                std::time::Duration::from_secs(POLL_INTERVAL_SECS),
-            );
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(POLL_INTERVAL_SECS));
             interval.tick().await; // consume the first immediate tick
 
             loop {
@@ -125,7 +124,9 @@ impl QuotaStore {
                 // Profile picture fetch fails through iptables — harmless, suppress
                 let data_str = data.to_string();
                 if data_str.contains("profile picture") {
-                    tracing::debug!("GetUserStatus: profile picture fetch failed (expected with iptables)");
+                    tracing::debug!(
+                        "GetUserStatus: profile picture fetch failed (expected with iptables)"
+                    );
                 } else {
                     warn!("GetUserStatus returned {status}: {data_str}");
                 }
@@ -172,9 +173,7 @@ fn parse_user_status(data: &serde_json::Value) -> QuotaSnapshot {
                         .as_str()
                         .unwrap_or("")
                         .to_string();
-                    let frac = m["quotaInfo"]["remainingFraction"]
-                        .as_f64()
-                        .unwrap_or(0.0);
+                    let frac = m["quotaInfo"]["remainingFraction"].as_f64().unwrap_or(0.0);
                     let reset_str = m["quotaInfo"]["resetTime"]
                         .as_str()
                         .unwrap_or("")
@@ -224,9 +223,7 @@ fn parse_user_status(data: &serde_json::Value) -> QuotaSnapshot {
             flow_available: flow_avail,
             flow_total,
             flow_used_pct,
-            flex_purchasable: pi["monthlyFlexCreditPurchaseAmount"]
-                .as_i64()
-                .unwrap_or(0),
+            flex_purchasable: pi["monthlyFlexCreditPurchaseAmount"].as_i64().unwrap_or(0),
             can_buy_more: pi["canBuyMoreCredits"].as_bool().unwrap_or(false),
         },
         models,

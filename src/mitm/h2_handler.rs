@@ -92,11 +92,10 @@ impl UpstreamPool {
             .map_err(|e| format!("upstream TLS to {} failed: {e}", self.domain))?;
 
         let upstream_io = TokioIo::new(upstream_tls);
-        let (sender, conn) =
-            hyper::client::conn::http2::Builder::new(TokioExecutor::new())
-                .handshake(upstream_io)
-                .await
-                .map_err(|e| format!("upstream h2 handshake to {} failed: {e}", self.domain))?;
+        let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .handshake(upstream_io)
+            .await
+            .map_err(|e| format!("upstream h2 handshake to {} failed: {e}", self.domain))?;
 
         let domain = self.domain.clone();
         tokio::spawn(async move {
@@ -215,12 +214,10 @@ async fn handle_h2_request(
         .unwrap_or(false);
 
     // Check if this method carries usage data
-    let is_usage_method = is_grpc
-        && USAGE_METHODS.iter().any(|m| path.contains(m));
+    let is_usage_method = is_grpc && USAGE_METHODS.iter().any(|m| path.contains(m));
 
     // Check if this is a streaming method
-    let is_streaming = is_grpc
-        && (path.contains("Stream") || path.contains("stream"));
+    let is_streaming = is_grpc && (path.contains("Stream") || path.contains("stream"));
 
     debug!(
         domain,
@@ -249,9 +246,9 @@ async fn handle_h2_request(
             warn!(error = %e, domain, "MITM H2: upstream connect failed");
             let resp = Response::builder()
                 .status(502)
-                .body(http_body_util::Either::Left(Full::new(
-                    Bytes::from(format!("upstream connect failed: {e}")),
-                )))
+                .body(http_body_util::Either::Left(Full::new(Bytes::from(
+                    format!("upstream connect failed: {e}"),
+                ))))
                 .unwrap();
             return Ok(resp);
         }
@@ -261,17 +258,11 @@ async fn handle_h2_request(
     let upstream_uri = http::Uri::builder()
         .scheme("https")
         .authority(domain)
-        .path_and_query(
-            uri.path_and_query()
-                .map(|pq| pq.as_str())
-                .unwrap_or("/"),
-        )
+        .path_and_query(uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/"))
         .build()
         .unwrap_or(uri);
 
-    let mut upstream_req = Request::builder()
-        .method(parts.method)
-        .uri(upstream_uri);
+    let mut upstream_req = Request::builder().method(parts.method).uri(upstream_uri);
 
     // Copy headers, skip hop-by-hop
     for (name, value) in &parts.headers {
@@ -287,9 +278,9 @@ async fn handle_h2_request(
         Err(e) => {
             let resp = Response::builder()
                 .status(502)
-                .body(http_body_util::Either::Left(Full::new(
-                    Bytes::from(format!("build request failed: {e}")),
-                )))
+                .body(http_body_util::Either::Left(Full::new(Bytes::from(
+                    format!("build request failed: {e}"),
+                ))))
                 .unwrap();
             return Ok(resp);
         }
@@ -302,9 +293,9 @@ async fn handle_h2_request(
             warn!(error = %e, domain, path = %path, "MITM H2: upstream request failed");
             let resp = Response::builder()
                 .status(502)
-                .body(http_body_util::Either::Left(Full::new(
-                    Bytes::from(format!("upstream request failed: {e}")),
-                )))
+                .body(http_body_util::Either::Left(Full::new(Bytes::from(
+                    format!("upstream request failed: {e}"),
+                ))))
                 .unwrap();
             return Ok(resp);
         }
@@ -326,13 +317,18 @@ async fn handle_h2_request(
 
         // Spawn a task to forward body chunks and tee for usage extraction
         tokio::spawn(async move {
-            let mut tee_buffer = if should_track_usage { Some(Vec::new()) } else { None };
+            let mut tee_buffer = if should_track_usage {
+                Some(Vec::new())
+            } else {
+                None
+            };
             let mut body = resp_body;
 
             loop {
                 match body.frame().await {
                     Some(Ok(frame)) => {
-                        if let (Some(ref mut buf), Some(data)) = (&mut tee_buffer, frame.data_ref()) {
+                        if let (Some(ref mut buf), Some(data)) = (&mut tee_buffer, frame.data_ref())
+                        {
                             buf.extend_from_slice(data);
                         }
                         if tx.send(Ok(frame)).await.is_err() {
@@ -354,7 +350,9 @@ async fn handle_h2_request(
                     if let Some(grpc_usage) = parse_grpc_response_for_usage(&tee_buffer) {
                         let usage = grpc_usage.into_api_usage(path_clone.clone());
                         let cascade_hint = extract_cascade_from_grpc_request(&request_body_clone);
-                        store_clone.record_usage(cascade_hint.as_deref(), usage).await;
+                        store_clone
+                            .record_usage(cascade_hint.as_deref(), usage)
+                            .await;
                     }
                 }
             }

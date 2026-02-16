@@ -66,9 +66,7 @@ impl SessionManager {
                     msg_count: 0,
                 },
             );
-            return Ok(SessionResult {
-                cascade_id,
-            });
+            return Ok(SessionResult { cascade_id });
         }
 
         let sid = session_id.unwrap_or(DEFAULT_SESSION).to_string();
@@ -111,9 +109,7 @@ impl SessionManager {
                 },
             );
         }
-        Ok(SessionResult {
-            cascade_id,
-        })
+        Ok(SessionResult { cascade_id })
     }
 
     /// List all active sessions.
@@ -146,7 +142,5 @@ impl SessionManager {
 
 fn cleanup_expired(sessions: &mut HashMap<String, Session>) {
     let now = Instant::now();
-    sessions.retain(|_, s| {
-        now.duration_since(s.last_used).as_secs() < SESSION_TTL_SECS
-    });
+    sessions.retain(|_, s| now.duration_since(s.last_used).as_secs() < SESSION_TTL_SECS);
 }

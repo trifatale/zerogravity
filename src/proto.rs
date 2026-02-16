@@ -293,8 +293,7 @@ mod tests {
 
         let cascade_bytes = b"test-cascade-id";
         assert!(
-            msg.windows(cascade_bytes.len())
-                .any(|w| w == cascade_bytes),
+            msg.windows(cascade_bytes.len()).any(|w| w == cascade_bytes),
             "cascade_id must appear in output"
         );
 

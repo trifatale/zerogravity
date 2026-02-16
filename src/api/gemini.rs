@@ -15,7 +15,9 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
-use super::polling::{extract_response_text, extract_thinking_content, is_response_done, poll_for_response};
+use super::polling::{
+    extract_response_text, extract_thinking_content, is_response_done, poll_for_response,
+};
 use super::util::{err_response, upstream_err_response};
 use super::AppState;
 use crate::mitm::store::PendingToolResult;
@@ -84,7 +86,9 @@ async fn build_usage_metadata(
     store: &crate::mitm::store::MitmStore,
     cascade_id: &str,
 ) -> serde_json::Value {
-    let usage = store.take_usage(cascade_id).await
+    let usage = store
+        .take_usage(cascade_id)
+        .await
         .or(store.take_usage("_latest").await);
     if let Some(usage) = usage {
         serde_json::json!({
@@ -152,13 +156,12 @@ pub(crate) async fn handle_gemini(
                         // Gemini-native inlineData format
                         if image.is_none() {
                             if let Some(inline) = obj.get("inlineData") {
-                                if let (Some(mime), Some(b64)) = (
-                                    inline["mimeType"].as_str(),
-                                    inline["data"].as_str(),
-                                ) {
-                                    if let Some(img) = super::util::parse_data_uri(
-                                        &format!("data:{mime};base64,{b64}")
-                                    ) {
+                                if let (Some(mime), Some(b64)) =
+                                    (inline["mimeType"].as_str(), inline["data"].as_str())
+                                {
+                                    if let Some(img) = super::util::parse_data_uri(&format!(
+                                        "data:{mime};base64,{b64}"
+                                    )) {
                                         image = Some(img);
                                     }
                                 }
@@ -194,7 +197,10 @@ pub(crate) async fn handle_gemini(
     if let Some(ref tools) = body.tools {
         if !tools.is_empty() {
             state.mitm_store.set_tools(tools.clone()).await;
-            info!(count = tools.len(), "Stored Gemini-native tools for MITM injection");
+            info!(
+                count = tools.len(),
+                "Stored Gemini-native tools for MITM injection"
+            );
         }
     }
     if let Some(ref config) = body.tool_config {
@@ -207,13 +213,19 @@ pub(crate) async fn handle_gemini(
             if let Some(fr) = r.get("functionResponse") {
                 let name = fr["name"].as_str().unwrap_or("unknown").to_string();
                 let response = fr.get("response").cloned().unwrap_or(serde_json::json!({}));
-                state.mitm_store.add_tool_result(PendingToolResult {
-                    name,
-                    result: response,
-                }).await;
+                state
+                    .mitm_store
+                    .add_tool_result(PendingToolResult {
+                        name,
+                        result: response,
+                    })
+                    .await;
             }
         }
-        info!(count = results.len(), "Stored Gemini-native tool results for MITM injection");
+        info!(
+            count = results.len(),
+            "Stored Gemini-native tool results for MITM injection"
+        );
     }
 
     // Store generation parameters for MITM injection
@@ -232,9 +244,13 @@ pub(crate) async fn handle_gemini(
             response_schema: None,
             google_search: body.google_search,
         };
-        if gp.temperature.is_some() || gp.top_p.is_some() || gp.top_k.is_some()
-            || gp.max_output_tokens.is_some() || gp.stop_sequences.is_some()
-            || gp.reasoning_effort.is_some() || gp.google_search
+        if gp.temperature.is_some()
+            || gp.top_p.is_some()
+            || gp.top_k.is_some()
+            || gp.max_output_tokens.is_some()
+            || gp.stop_sequences.is_some()
+            || gp.reasoning_effort.is_some()
+            || gp.google_search
         {
             state.mitm_store.set_generation_params(gp).await;
         } else {
@@ -277,12 +293,13 @@ pub(crate) async fn handle_gemini(
     // Store image for MITM injection (LS doesn't forward images to Google API)
     if let Some(ref img) = image {
         use base64::Engine;
-        state.mitm_store.set_pending_image(
-            crate::mitm::store::PendingImage {
+        state
+            .mitm_store
+            .set_pending_image(crate::mitm::store::PendingImage {
                 base64_data: base64::engine::general_purpose::STANDARD.encode(&img.data),
                 mime_type: img.mime_type.clone(),
-            }
-        ).await;
+            })
+            .await;
     }
     match state
         .backend
@@ -372,7 +389,11 @@ async fn gemini_sync(
 
             // Check for completed text response
             if state.mitm_store.is_response_complete() {
-                let text = state.mitm_store.take_response_text().await.unwrap_or_default();
+                let text = state
+                    .mitm_store
+                    .take_response_text()
+                    .await
+                    .unwrap_or_default();
                 let thinking = state.mitm_store.take_thinking_text().await;
 
                 // Guard against stale response_complete with no data

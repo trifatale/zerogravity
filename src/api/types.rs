@@ -126,7 +126,9 @@ pub(crate) struct CompletionRequest {
     pub web_search: bool,
 }
 
-fn default_n() -> u32 { 1 }
+fn default_n() -> u32 {
+    1
+}
 
 /// Stop sequence can be a single string or array of strings (OpenAI accepts both).
 #[derive(Deserialize, Clone)]
@@ -254,8 +256,7 @@ pub(crate) struct OutputTokensDetails {
     pub reasoning_tokens: u64,
 }
 
-#[derive(Serialize, Clone)]
-#[derive(Default)]
+#[derive(Serialize, Clone, Default)]
 pub(crate) struct Reasoning {
     pub effort: Option<String>,
     pub summary: Option<String>,
@@ -312,7 +313,6 @@ impl Default for Usage {
         }
     }
 }
-
 
 impl Default for TextFormat {
     fn default() -> Self {

@@ -44,7 +44,6 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(completions::handle_completions),
         )
         .route("/v1/gemini", post(gemini::handle_gemini))
-
         .route("/v1/models", get(handle_models))
         .route("/v1/sessions", get(handle_list_sessions))
         .route("/v1/sessions/{id}", delete(handle_delete_session))
@@ -106,9 +105,7 @@ async fn handle_models() -> Json<serde_json::Value> {
     Json(serde_json::json!({"object": "list", "data": models}))
 }
 
-async fn handle_list_sessions(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+async fn handle_list_sessions(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let sessions = state.sessions.list_sessions().await;
     Json(serde_json::json!({"sessions": sessions}))
 }
@@ -155,9 +152,7 @@ async fn handle_set_token(
     )
 }
 
-async fn handle_usage(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+async fn handle_usage(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let stats = state.mitm_store.stats().await;
     Json(serde_json::json!({
         "mitm": {
@@ -174,9 +169,7 @@ async fn handle_usage(
     }))
 }
 
-async fn handle_quota(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+async fn handle_quota(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let snap = state.quota_store.snapshot().await;
     Json(serde_json::to_value(snap).unwrap_or_default())
 }

@@ -34,7 +34,9 @@ pub async fn warmup_sequence(backend: &Backend, headless: bool) {
         )
         .await
         {
-            Ok(Ok((status, _))) => info!("SetUserSettings (detect_and_use_proxy=ENABLED): {status}"),
+            Ok(Ok((status, _))) => {
+                info!("SetUserSettings (detect_and_use_proxy=ENABLED): {status}")
+            }
             Ok(Err(e)) => warn!("SetUserSettings failed: {e}"),
             Err(_) => warn!("SetUserSettings timed out"),
         }
@@ -59,12 +61,7 @@ pub async fn warmup_sequence(backend: &Backend, headless: bool) {
     for (method, body) in calls {
         // Timeout per call — in headless mode, the LS can't reach Google's API
         // so these would hang forever without a timeout. Warmup is best-effort.
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            backend.call_json(method, body),
-        )
-        .await
-        {
+        match tokio::time::timeout(Duration::from_secs(5), backend.call_json(method, body)).await {
             Ok(Ok((status, _))) => debug!("Warmup {method}: {status}"),
             Ok(Err(e)) => warn!("Warmup {method} failed: {e}"),
             Err(_) => warn!("Warmup {method} timed out"),
@@ -87,10 +84,7 @@ pub fn start_heartbeat(backend: Arc<Backend>) -> JoinHandle<()> {
             let interval_ms = rand::thread_rng().gen_range(29_500..30_500);
             tokio::time::sleep(Duration::from_millis(interval_ms)).await;
 
-            match backend
-                .call_json("Heartbeat", &serde_json::json!({}))
-                .await
-            {
+            match backend.call_json("Heartbeat", &serde_json::json!({})).await {
                 Ok((status, _)) => debug!("Heartbeat: {status}"),
                 Err(e) => warn!("Heartbeat failed: {e}"),
             }

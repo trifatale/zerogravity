@@ -115,9 +115,7 @@ fn detect_versions() -> DetectedVersions {
     const FALLBACK_CLIENT: &str = "1.16.5";
 
     let Some(install_dir) = find_install_dir() else {
-        tracing::warn!(
-            "Could not find Antigravity install — using fallback versions"
-        );
+        tracing::warn!("Could not find Antigravity install — using fallback versions");
         return DetectedVersions {
             antigravity: FALLBACK_ANTIGRAVITY.to_string(),
             chrome: FALLBACK_CHROME.to_string(),

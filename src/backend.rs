@@ -48,10 +48,7 @@ static STATIC_HEADERS: LazyLock<HeaderMap> = LazyLock::new(|| {
             *CHROME_MAJOR,
         )),
     );
-    h.insert(
-        HeaderName::from_static("sec-ch-ua-mobile"),
-        hv("?0"),
-    );
+    h.insert(HeaderName::from_static("sec-ch-ua-mobile"), hv("?0"));
     h.insert(
         HeaderName::from_static("sec-ch-ua-platform"),
         hv("\"Linux\""),
@@ -72,7 +69,7 @@ impl Backend {
         // wreq with Chrome impersonation: BoringSSL + Chrome JA3/JA4 + H2 fingerprint
         let client = wreq::Client::builder()
             .emulation(wreq_util::Emulation::Chrome142)
-            .cert_verification(false)   // LS uses self-signed cert
+            .cert_verification(false) // LS uses self-signed cert
             .verify_hostname(false)
             .build()
             .map_err(|e| format!("wreq client build failed: {e}"))?;
@@ -86,11 +83,7 @@ impl Backend {
     /// Create a Backend with known connection details (for standalone LS).
     ///
     /// Skips auto-discovery — the caller provides the port, CSRF, and OAuth token.
-    pub fn new_with_config(
-        port: u16,
-        csrf: String,
-        oauth_token: String,
-    ) -> Result<Self, String> {
+    pub fn new_with_config(port: u16, csrf: String, oauth_token: String) -> Result<Self, String> {
         let inner = BackendInner {
             pid: "standalone".to_string(),
             csrf,
@@ -212,10 +205,7 @@ impl Backend {
     fn common_headers(csrf: &str) -> HeaderMap {
         let mut h = STATIC_HEADERS.clone();
         if let Ok(val) = HeaderValue::from_str(csrf) {
-            h.insert(
-                HeaderName::from_static("x-codeium-csrf-token"),
-                val,
-            );
+            h.insert(HeaderName::from_static("x-codeium-csrf-token"), val);
         } else {
             warn!("CSRF token contains invalid header characters, omitting");
         }
@@ -239,8 +229,8 @@ impl Backend {
         let mut headers = Self::common_headers(&csrf);
         headers.insert("Content-Type", HeaderValue::from_static("application/json"));
 
-        let body_bytes = serde_json::to_vec(body)
-            .map_err(|e| format!("JSON serialize error: {e}"))?;
+        let body_bytes =
+            serde_json::to_vec(body).map_err(|e| format!("JSON serialize error: {e}"))?;
 
         let resp = self
             .client
@@ -258,7 +248,9 @@ impl Backend {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let raw = resp.bytes().await
+        let raw = resp
+            .bytes()
+            .await
             .map_err(|e| format!("Read body error: {e}"))?;
         let resp_bytes = decompress(method, &raw, &encoding);
         // High-frequency polling methods → trace; everything else → debug
@@ -288,11 +280,7 @@ impl Backend {
     }
 
     /// Call a binary protobuf RPC method.
-    pub async fn call_proto(
-        &self,
-        method: &str,
-        body: Vec<u8>,
-    ) -> Result<(u16, Vec<u8>), String> {
+    pub async fn call_proto(&self, method: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>), String> {
         let (base, csrf) = {
             let guard = self.inner.read().await;
             (
@@ -302,7 +290,10 @@ impl Backend {
         };
         let url = format!("{base}/{LS_SERVICE}/{method}");
         let mut headers = Self::common_headers(&csrf);
-        headers.insert("Content-Type", HeaderValue::from_static("application/proto"));
+        headers.insert(
+            "Content-Type",
+            HeaderValue::from_static("application/proto"),
+        );
 
         let resp = self
             .client
@@ -350,7 +341,8 @@ impl Backend {
         text: &str,
         model_enum: u32,
     ) -> Result<(u16, Vec<u8>), String> {
-        self.send_message_with_image(cascade_id, text, model_enum, None).await
+        self.send_message_with_image(cascade_id, text, model_enum, None)
+            .await
     }
 
     /// SendUserCascadeMessage with optional image attachment.
@@ -365,7 +357,8 @@ impl Backend {
         if token.is_empty() {
             return Err("No OAuth token available".to_string());
         }
-        let proto = crate::proto::build_request_with_image(cascade_id, text, &token, model_enum, image);
+        let proto =
+            crate::proto::build_request_with_image(cascade_id, text, &token, model_enum, image);
         if image.is_some() {
             tracing::info!(
                 proto_size = proto.len(),
@@ -376,10 +369,7 @@ impl Backend {
     }
 
     /// GetCascadeTrajectorySteps → JSON with steps array.
-    pub async fn get_steps(
-        &self,
-        cascade_id: &str,
-    ) -> Result<(u16, serde_json::Value), String> {
+    pub async fn get_steps(&self, cascade_id: &str) -> Result<(u16, serde_json::Value), String> {
         let body = serde_json::json!({"cascadeId": cascade_id});
         self.call_json("GetCascadeTrajectorySteps", &body).await
     }
@@ -415,7 +405,10 @@ impl Backend {
         });
 
         let mut headers = Self::common_headers(&csrf);
-        headers.insert("Content-Type", HeaderValue::from_static("application/connect+json"));
+        headers.insert(
+            "Content-Type",
+            HeaderValue::from_static("application/connect+json"),
+        );
         headers.insert("Connect-Protocol-Version", HeaderValue::from_static("1"));
 
         // Connect protocol envelope: [flags:1][length:4][payload]
@@ -441,7 +434,8 @@ impl Backend {
             return Err(format!("{rpc_method} failed: {status} — {err_text}"));
         }
 
-        let resp_ct = resp.headers()
+        let resp_ct = resp
+            .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("unknown")
@@ -495,7 +489,8 @@ impl Backend {
         &self,
         cascade_id: &str,
     ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, String> {
-        self.stream_reactive_rpc("StreamCascadeReactiveUpdates", cascade_id).await
+        self.stream_reactive_rpc("StreamCascadeReactiveUpdates", cascade_id)
+            .await
     }
 }
 
@@ -506,7 +501,10 @@ fn discover() -> Result<BackendInner, String> {
     // the wrapper is a shell script named language_server_linux_x64, while
     // the real binary is language_server_linux_x64.real)
     let pid_output = Command::new("sh")
-        .args(["-c", "pgrep -f 'language_server_linux_x64\\.real' | head -1"])
+        .args([
+            "-c",
+            "pgrep -f 'language_server_linux_x64\\.real' | head -1",
+        ])
         .output()
         .map_err(|e| format!("pgrep failed: {e}"))?;
 
@@ -564,9 +562,8 @@ fn discover() -> Result<BackendInner, String> {
             LazyLock::new(|| regex::Regex::new(r"port at (\d+) for HTTPS").unwrap());
 
         for d in &dirs {
-            let log_path = format!(
-                "{log_base}/{d}/window1/exthost/google.antigravity/Antigravity.log"
-            );
+            let log_path =
+                format!("{log_base}/{d}/window1/exthost/google.antigravity/Antigravity.log");
             if let Ok(contents) = fs::read_to_string(&log_path) {
                 for line in contents.lines() {
                     if line.contains(&pid) && line.contains("listening") && line.contains("HTTPS") {
@@ -584,10 +581,7 @@ fn discover() -> Result<BackendInner, String> {
 
     if https_port.is_empty() {
         // Fallback: find the LS HTTPS port via `ss` (when log file hasn't caught up)
-        if let Ok(output) = std::process::Command::new("ss")
-            .args(["-tlnp"])
-            .output()
-        {
+        if let Ok(output) = std::process::Command::new("ss").args(["-tlnp"]).output() {
             let ss_out = String::from_utf8_lossy(&output.stdout);
             // Find listening ports for this PID — typically the first is HTTPS
             for line in ss_out.lines() {
@@ -653,7 +647,11 @@ fn decompress(method: &str, data: &[u8], encoding: &str) -> Vec<u8> {
         Err(e) => {
             if !encoding.is_empty() {
                 let preview = String::from_utf8_lossy(&data[..data.len().min(100)]);
-                warn!("{method}: {encoding} decompress failed ({} bytes): {e}. Raw: {}", data.len(), preview);
+                warn!(
+                    "{method}: {encoding} decompress failed ({} bytes): {e}. Raw: {}",
+                    data.len(),
+                    preview
+                );
             }
             data.to_vec()
         }
