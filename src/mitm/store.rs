@@ -68,6 +68,7 @@ pub struct UpstreamError {
     /// HTTP status code from Google (e.g. 400, 429, 500).
     pub status: u16,
     /// Raw error body from Google (usually JSON).
+    #[allow(dead_code)]
     pub body: String,
     /// Parsed error message, if available.
     pub message: Option<String>,

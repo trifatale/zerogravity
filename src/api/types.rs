@@ -87,8 +87,9 @@ pub(crate) struct CompletionRequest {
     /// Max completion tokens — forwarded to Google as maxOutputTokens via MITM.
     #[serde(default)]
     pub max_completion_tokens: Option<u64>,
-    /// User identifier — accepted, not used.
+    /// User identifier -- accepted, not used.
     #[serde(default)]
+    #[allow(dead_code)]
     pub user: Option<String>,
     /// Frequency penalty — forwarded to Google via MITM.
     #[serde(default)]
@@ -111,8 +112,9 @@ pub(crate) struct CompletionRequest {
     /// Session/conversation ID for multi-turn reuse (custom extension).
     #[serde(default)]
     pub conversation: Option<serde_json::Value>,
-    /// Metadata — accepted and ignored (no upstream equivalent).
+    /// Metadata -- accepted and ignored (no upstream equivalent).
     #[serde(default)]
+    #[allow(dead_code)]
     pub metadata: Option<serde_json::Value>,
     /// Number of completions to generate. Each uses a separate cascade (costs N× quota).
     /// Defaults to 1. Only supported in sync mode; streaming always uses n=1.
@@ -163,12 +165,14 @@ pub(crate) struct ResponseFormat {
 pub(crate) struct JsonSchemaFormat {
     /// Schema name (for client identification).
     #[serde(default)]
+    #[allow(dead_code)]
     pub name: Option<String>,
     /// The actual JSON schema object — forwarded as Gemini's responseSchema.
     #[serde(default)]
     pub schema: Option<serde_json::Value>,
     /// Whether to enable strict schema adherence.
     #[serde(default)]
+    #[allow(dead_code)]
     pub strict: Option<bool>,
 }
 
