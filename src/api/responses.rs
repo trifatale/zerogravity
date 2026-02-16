@@ -80,33 +80,49 @@ fn extract_responses_input(
                     text_items
                 }
             } else {
-                // Normal input extraction (existing logic)
-                items
+                // Normal input extraction
+                // First try: flat content parts (input_text / input_image)
+                let flat_text: String = items
                     .iter()
-                    .rev()
-                    .find(|item| item["role"].as_str() == Some("user"))
-                    .and_then(|item| {
-                        // Also scan content array for images
-                        if image.is_none() {
-                            image = super::util::extract_first_image(&item["content"]);
-                        }
-                        match &item["content"] {
-                            serde_json::Value::String(s) => Some(s.clone()),
-                            serde_json::Value::Array(parts) => Some(
-                                parts
-                                    .iter()
-                                    .filter(|p| {
-                                        let t = p["type"].as_str().unwrap_or("");
-                                        t == "input_text" || t == "text"
-                                    })
-                                    .filter_map(|p| p["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(" "),
-                            ),
-                            _ => None,
-                        }
+                    .filter(|item| {
+                        let t = item["type"].as_str().unwrap_or("");
+                        t == "input_text" || t == "text"
                     })
-                    .unwrap_or_default()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+
+                if !flat_text.is_empty() {
+                    flat_text
+                } else {
+                    // Fallback: conversation-style with role: "user"
+                    items
+                        .iter()
+                        .rev()
+                        .find(|item| item["role"].as_str() == Some("user"))
+                        .and_then(|item| {
+                            // Also scan content array for images
+                            if image.is_none() {
+                                image = super::util::extract_first_image(&item["content"]);
+                            }
+                            match &item["content"] {
+                                serde_json::Value::String(s) => Some(s.clone()),
+                                serde_json::Value::Array(parts) => Some(
+                                    parts
+                                        .iter()
+                                        .filter(|p| {
+                                            let t = p["type"].as_str().unwrap_or("");
+                                            t == "input_text" || t == "text"
+                                        })
+                                        .filter_map(|p| p["text"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(" "),
+                                ),
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or_default()
+                }
             }
         }
         _ => String::new(),
