@@ -52,7 +52,7 @@ pub(crate) struct ResponsesRequest {
 }
 
 /// Stream options for Chat Completions (controls usage emission in final chunk).
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 pub(crate) struct StreamOptions {
     /// When true, emit a final chunk with usage statistics before [DONE].
     #[serde(default)]
@@ -60,7 +60,7 @@ pub(crate) struct StreamOptions {
 }
 
 /// Chat Completions request (OpenAI-compatible).
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct CompletionRequest {
     pub model: Option<String>,
     pub messages: Vec<CompletionMessage>,
@@ -131,7 +131,7 @@ fn default_n() -> u32 {
 }
 
 /// Stop sequence can be a single string or array of strings (OpenAI accepts both).
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(untagged)]
 pub(crate) enum StopSequence {
     Single(String),
@@ -152,7 +152,7 @@ impl StopSequence {
 /// - `{"type": "json_object"}` — JSON mode (responseMimeType only)
 /// - `{"type": "json_schema", "json_schema": {"name": "...", "schema": {...}}}` — structured output (responseMimeType + responseSchema)
 /// - `{"type": "text"}` — plain text (default, no injection)
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub(crate) struct ResponseFormat {
     #[serde(rename = "type")]
     pub format_type: String,
@@ -163,7 +163,7 @@ pub(crate) struct ResponseFormat {
 }
 
 /// JSON schema structured output format.
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub(crate) struct JsonSchemaFormat {
     /// Schema name (for client identification).
     #[serde(default)]
@@ -178,7 +178,7 @@ pub(crate) struct JsonSchemaFormat {
     pub strict: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct CompletionMessage {
     pub role: String,
     #[serde(default)]
