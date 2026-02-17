@@ -826,6 +826,7 @@ async fn handle_http_over_tls(
                                         .await;
                                 }
                                 store.set_last_function_calls(calls.clone()).await;
+                                store.push_tool_round_calls(calls.clone()).await;
                                 info!(
                                     "MITM: stored {} function call(s) from initial body",
                                     calls.len()
@@ -902,6 +903,7 @@ async fn handle_http_over_tls(
                                 .await;
                         }
                         store.set_last_function_calls(calls.clone()).await;
+                        store.push_tool_round_calls(calls.clone()).await;
                         info!(
                             "MITM: stored {} function call(s) from body chunk",
                             calls.len()

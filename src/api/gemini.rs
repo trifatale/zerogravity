@@ -209,22 +209,34 @@ pub(crate) async fn handle_gemini(
 
     // Handle tool results (Gemini format: functionResponse)
     if let Some(ref results) = body.tool_results {
+        let mut pending: Vec<PendingToolResult> = Vec::new();
         for r in results {
             if let Some(fr) = r.get("functionResponse") {
                 let name = fr["name"].as_str().unwrap_or("unknown").to_string();
                 let response = fr.get("response").cloned().unwrap_or(serde_json::json!({}));
+                // Legacy compat
                 state
                     .mitm_store
                     .add_tool_result(PendingToolResult {
-                        name,
-                        result: response,
+                        name: name.clone(),
+                        result: response.clone(),
                     })
                     .await;
+                pending.push(PendingToolResult {
+                    name,
+                    result: response,
+                });
             }
+        }
+        if !pending.is_empty() {
+            state
+                .mitm_store
+                .attach_tool_round_results(pending)
+                .await;
         }
         info!(
             count = results.len(),
-            "Stored Gemini-native tool results for MITM injection"
+            "Stored Gemini-native tool results for MITM injection (attached to tool round)"
         );
     }
 
