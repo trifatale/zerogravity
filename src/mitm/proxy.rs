@@ -538,9 +538,10 @@ async fn handle_http_over_tls(
             }
         };
 
-        // Generation tracking for store write guards
-        let mut won_gate = false;
-        let mut conn_generation = store.current_generation();
+        // Channel-based event pipeline: grab the channel sender if one exists.
+        // If the API handler set up a channel, we send events through it.
+        // Otherwise, we fall back to legacy store writes (search endpoint, etc.).
+        let mut event_tx: Option<tokio::sync::mpsc::Sender<super::store::MitmEvent>> = None;
 
         // Log LLM calls at info, everything else at debug
         if req_path.contains("streamGenerateContent") {
@@ -558,7 +559,7 @@ async fn handle_http_over_tls(
             // When custom tools are active, only the FIRST request wins the
             // atomic compare_exchange. All others get fake STOP responses.
             let has_tools = store.get_tools().await.is_some();
-            won_gate = if has_tools {
+            if has_tools {
                 if !store.try_mark_request_in_flight() {
                     info!("MITM: blocking LS request — another request already in-flight");
                     let fake_response = "HTTP/1.1 200 OK\r\n\
@@ -575,13 +576,11 @@ async fn handle_http_over_tls(
                     let _ = client.flush().await;
                     continue;
                 }
-                true
-            } else {
-                false
-            };
-            // Snapshot the generation at gate-win time. If it changes later,
-            // another completions turn started and our data is stale.
-            conn_generation = store.current_generation();
+                // Grab the channel sender — the API handler installed it before
+                // sending the LS message. If it's gone, we still proceed but
+                // fall back to legacy store writes.
+                event_tx = store.take_channel().await;
+            }
 
             // ── Request modification ─────────────────────────────────────
             // Dechunk body → check if agent request → modify → rechunk
@@ -603,12 +602,14 @@ async fn handle_http_over_tls(
                     let generation_params = store.get_generation_params().await;
                     let pending_image = store.take_pending_image().await;
                     let tool_rounds = store.get_tool_rounds().await;
+                    let pending_user_text = store.take_pending_user_text().await;
 
                     let tool_ctx = if tools.is_some()
                         || !pending_results.is_empty()
                         || !tool_rounds.is_empty()
                         || generation_params.is_some()
                         || pending_image.is_some()
+                        || pending_user_text.is_some()
                     {
                         Some(super::modify::ToolContext {
                             tools,
@@ -618,6 +619,7 @@ async fn handle_http_over_tls(
                             generation_params,
                             pending_image,
                             tool_rounds,
+                            pending_user_text,
                         })
                     } else {
                         None
@@ -794,14 +796,18 @@ async fn handle_http_over_tls(
                                 })
                                 .unwrap_or((None, None));
 
-                        store
-                            .set_upstream_error(super::store::UpstreamError {
-                                status: http_status,
-                                body: body_str,
-                                message,
-                                error_status,
-                            })
-                            .await;
+                        let upstream_err = super::store::UpstreamError {
+                            status: http_status,
+                            body: body_str,
+                            message,
+                            error_status,
+                        };
+                        // Send through channel if available, otherwise store for legacy consumers
+                        if let Some(ref tx) = event_tx {
+                            let _ = tx.send(super::store::MitmEvent::UpstreamError(upstream_err)).await;
+                        } else {
+                            store.set_upstream_error(upstream_err).await;
+                        }
                     }
 
                     // Save body for usage parsing
@@ -812,46 +818,59 @@ async fn handle_http_over_tls(
                         let body = String::from_utf8_lossy(&header_buf[hdr_end..]);
                         parse_streaming_chunk(&body, &mut streaming_acc);
 
-                        // Only write to store if our generation is still current.
-                        // If another completions turn started, our data is stale.
-                        let gen_valid = !won_gate || store.current_generation() == conn_generation;
-                        if gen_valid {
-                            // Store captured function calls (drain to avoid re-storing on next chunk)
+                        // Send events through channel if available, otherwise use legacy store
+                        if let Some(ref tx) = event_tx {
+                            // Function calls → channel event
                             if !streaming_acc.function_calls.is_empty() {
-                                let calls: Vec<_> =
-                                    streaming_acc.function_calls.drain(..).collect();
-                                for fc in &calls {
-                                    store
-                                        .record_function_call(cascade_hint.as_deref(), fc.clone())
-                                        .await;
-                                }
+                                let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
                                 store.set_last_function_calls(calls.clone()).await;
-                                info!(
-                                    "MITM: stored {} function call(s) from initial body",
-                                    calls.len()
-                                );
+                                store.record_function_call(cascade_hint.as_deref(), calls[0].clone()).await;
+                                info!("MITM: sending {} function call(s) via channel (initial body)", calls.len());
+                                let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
                             }
-
-                            // Capture response + thinking text + grounding into MitmStore
-                            if !streaming_acc.response_text.is_empty() {
-                                store.set_response_text(&streaming_acc.response_text).await;
-                            }
+                            // Thinking delta → channel event
                             if !streaming_acc.thinking_text.is_empty() {
-                                store.set_thinking_text(&streaming_acc.thinking_text).await;
+                                let _ = tx.send(super::store::MitmEvent::ThinkingDelta(
+                                    streaming_acc.thinking_text.clone(),
+                                )).await;
                             }
+                            // Text delta → channel event
+                            if !streaming_acc.response_text.is_empty() {
+                                let _ = tx.send(super::store::MitmEvent::TextDelta(
+                                    streaming_acc.response_text.clone(),
+                                )).await;
+                            }
+                            // Grounding → channel event
                             if let Some(ref gm) = streaming_acc.grounding_metadata {
                                 store.set_grounding(gm.clone()).await;
+                                let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
                             }
+                            // Response complete → channel event
                             if streaming_acc.is_complete {
                                 info!(
                                     response_text_len = streaming_acc.response_text.len(),
                                     thinking_text_len = streaming_acc.thinking_text.len(),
-                                    "MITM: response complete (initial body) — marking store"
+                                    "MITM: response complete (initial body) — sending via channel"
                                 );
-                                store.mark_response_complete();
+                                let _ = tx.send(super::store::MitmEvent::ResponseComplete).await;
+                                streaming_acc.is_complete = false; // prevent duplicate sends
                             }
-                        } else if streaming_acc.is_complete {
-                            debug!("MITM: skipping store write — generation stale (initial body)");
+                        } else {
+                            // Legacy path: store writes for non-channel consumers (search, etc.)
+                            if !streaming_acc.function_calls.is_empty() {
+                                let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
+                                for fc in &calls {
+                                    store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
+                                }
+                                store.set_last_function_calls(calls.clone()).await;
+                                info!("MITM: stored {} function call(s) from initial body", calls.len());
+                            }
+                            if !streaming_acc.response_text.is_empty() {
+                                store.set_response_text(&streaming_acc.response_text).await;
+                            }
+                            if let Some(ref gm) = streaming_acc.grounding_metadata {
+                                store.set_grounding(gm.clone()).await;
+                            }
                         }
                     }
 
@@ -890,45 +909,60 @@ async fn handle_http_over_tls(
                 let s = String::from_utf8_lossy(chunk);
                 parse_streaming_chunk(&s, &mut streaming_acc);
 
-                // Only write to store if our generation is still current.
-                let gen_valid = !won_gate || store.current_generation() == conn_generation;
-                if gen_valid {
-                    // Store captured function calls (drain to avoid re-storing on next chunk)
+                // Send events through channel if available, otherwise use legacy store
+                if let Some(ref tx) = event_tx {
+                    // Function calls → channel event
                     if !streaming_acc.function_calls.is_empty() {
                         let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
-                        for fc in &calls {
-                            store
-                                .record_function_call(cascade_hint.as_deref(), fc.clone())
-                                .await;
-                        }
                         store.set_last_function_calls(calls.clone()).await;
-                        info!(
-                            "MITM: stored {} function call(s) from body chunk",
-                            calls.len()
-                        );
+                        store.record_function_call(cascade_hint.as_deref(), calls[0].clone()).await;
+                        info!("MITM: sending {} function call(s) via channel (body chunk)", calls.len());
+                        let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
                     }
-
-                    // Capture response + thinking text + grounding into MitmStore
-                    if !streaming_acc.response_text.is_empty() {
-                        store.set_response_text(&streaming_acc.response_text).await;
-                    }
+                    // Thinking delta → channel event (send accumulated, handler tracks last len)
                     if !streaming_acc.thinking_text.is_empty() {
-                        store.set_thinking_text(&streaming_acc.thinking_text).await;
+                        let _ = tx.send(super::store::MitmEvent::ThinkingDelta(
+                            streaming_acc.thinking_text.clone(),
+                        )).await;
                     }
+                    // Text delta → channel event (send accumulated, handler tracks last len)
+                    if !streaming_acc.response_text.is_empty() {
+                        let _ = tx.send(super::store::MitmEvent::TextDelta(
+                            streaming_acc.response_text.clone(),
+                        )).await;
+                    }
+                    // Grounding → channel event
                     if let Some(ref gm) = streaming_acc.grounding_metadata {
                         store.set_grounding(gm.clone()).await;
+                        let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
                     }
+                    // Response complete → channel event
                     if streaming_acc.is_complete {
                         info!(
                             response_text_len = streaming_acc.response_text.len(),
                             thinking_text_len = streaming_acc.thinking_text.len(),
                             function_calls = streaming_acc.function_calls.len(),
-                            "MITM: response complete — marking store"
+                            "MITM: response complete — sending via channel"
                         );
-                        store.mark_response_complete();
+                        let _ = tx.send(super::store::MitmEvent::ResponseComplete).await;
+                        streaming_acc.is_complete = false; // prevent duplicate sends
                     }
-                } else if streaming_acc.is_complete {
-                    debug!("MITM: skipping store write — generation stale (body chunk)");
+                } else {
+                    // Legacy path: store writes for non-channel consumers
+                    if !streaming_acc.function_calls.is_empty() {
+                        let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
+                        for fc in &calls {
+                            store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
+                        }
+                        store.set_last_function_calls(calls.clone()).await;
+                        info!("MITM: stored {} function call(s) from body chunk", calls.len());
+                    }
+                    if !streaming_acc.response_text.is_empty() {
+                        store.set_response_text(&streaming_acc.response_text).await;
+                    }
+                    if let Some(ref gm) = streaming_acc.grounding_metadata {
+                        store.set_grounding(gm.clone()).await;
+                    }
                 }
             }
 
@@ -969,9 +1003,11 @@ async fn handle_http_over_tls(
                 store.set_grounding(gm.clone()).await;
             }
             if streaming_acc.is_complete || streaming_acc.output_tokens > 0 {
-                // Function calls are stored immediately when detected (above),
-                // so no need to store them again here.
                 let usage = streaming_acc.into_usage();
+                // Send usage through channel if available
+                if let Some(ref tx) = event_tx {
+                    let _ = tx.send(super::store::MitmEvent::Usage(usage.clone())).await;
+                }
                 store.record_usage(cascade_hint.as_deref(), usage).await;
             }
         } else if !response_body_buf.is_empty() {

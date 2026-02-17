@@ -163,11 +163,13 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
 
     // Set active cascade for MITM correlation
     state.mitm_store.set_active_cascade(&cascade_id).await;
+    // Store real search prompt for MITM injection — LS gets a dummy prompt
+    state.mitm_store.set_pending_user_text(search_prompt.clone()).await;
 
     // Send the search message
     if let Err(e) = state
         .backend
-        .send_message(&cascade_id, &search_prompt, model.model_enum)
+        .send_message(&cascade_id, ".", model.model_enum)
         .await
     {
         state.mitm_store.clear_active_cascade().await;
