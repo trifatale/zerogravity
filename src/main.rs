@@ -412,7 +412,8 @@ fn print_banner(
     println!("  \x1b[1mroutes\x1b[0m");
     println!("  \x1b[33m  POST\x1b[0m  /v1/responses");
     println!("  \x1b[33m  POST\x1b[0m  /v1/chat/completions");
-    println!("  \x1b[33m  POST\x1b[0m  /v1/gemini");
+    println!("  \x1b[33m  POST\x1b[0m  /v1beta/models/:model:generateContent");
+    println!("  \x1b[33m  POST\x1b[0m  /v1beta/models/:model:streamGenerateContent");
     println!("  \x1b[32m  GET \x1b[0m  /v1/models");
     println!("  \x1b[32m  GET \x1b[0m  /v1/sessions");
     println!("  \x1b[31m  DEL \x1b[0m  /v1/sessions/:id");
