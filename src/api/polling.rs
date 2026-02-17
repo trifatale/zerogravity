@@ -323,11 +323,18 @@ pub(crate) async fn poll_for_response(
 
     warn!("Timeout after {timeout}s on cascade {short_id}");
     PollResult {
-        text: "[Timeout waiting for AI response]".to_string(),
+        text: String::new(),
         usage: None,
         thinking_signature: None,
         thinking: None,
         thinking_duration: None,
-        upstream_error: None,
+        upstream_error: Some(crate::mitm::store::UpstreamError {
+            status: 504,
+            body: String::new(),
+            message: Some(format!(
+                "Timeout: no response from Google API after {timeout}s"
+            )),
+            error_status: Some("DEADLINE_EXCEEDED".to_string()),
+        }),
     }
 }

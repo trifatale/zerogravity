@@ -675,14 +675,8 @@ async fn chat_completions_stream(
         while start.elapsed().as_secs() < timeout {
             // Check for upstream errors from MITM (Google API errors)
             if let Some(err) = state.mitm_store.take_upstream_error().await {
-                let error_msg = err.message.clone()
-                    .unwrap_or_else(|| format!("Google API returned HTTP {}", err.status));
-                let error_type = match err.error_status.as_deref() {
-                    Some("INVALID_ARGUMENT") => "invalid_request_error",
-                    Some("RESOURCE_EXHAUSTED") => "rate_limit_error",
-                    Some("PERMISSION_DENIED") | Some("UNAUTHENTICATED") => "authentication_error",
-                    _ => "upstream_error",
-                };
+                let error_msg = super::util::upstream_error_message(&err);
+                let error_type = super::util::upstream_error_type(&err);
                 yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
                     "error": {
                         "message": error_msg,
@@ -997,26 +991,15 @@ async fn chat_completions_stream(
             tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
         }
 
-        // Timeout
+        // Timeout — emit error, not placeholder content
         warn!("Completions stream timeout after {}s", timeout);
-        let mitm = state.mitm_store.take_usage(&cascade_id).await
-            .or(state.mitm_store.take_usage("_latest").await);
-        let fr = google_to_openai_finish_reason(mitm.as_ref().and_then(|u| u.stop_reason.as_deref()));
-        yield Ok(Event::default().data(chunk_json(
-            &completion_id, &model_name,
-            serde_json::json!([chunk_choice(0, serde_json::json!({"content": if last_text.is_empty() { "[Timeout waiting for response]" } else { "" }}), Some(fr))]),
-            None,
-        )));
-        if include_usage {
-            let (pt, ct, crt, tt) = if let Some(ref u) = mitm {
-                (u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.thinking_output_tokens)
-            } else { (0, 0, 0, 0) };
-            yield Ok(Event::default().data(chunk_json(
-                &completion_id, &model_name,
-                serde_json::json!([]),
-                Some(build_usage(pt, ct, crt, tt)),
-            )));
-        }
+        yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
+            "error": {
+                "message": format!("Timeout: no response from Google API after {timeout}s"),
+                "type": "upstream_error",
+                "code": 504,
+            }
+        })).unwrap()));
         // Always clear in-flight flag when stream ends
         state.mitm_store.clear_response_async().await;
         yield Ok(Event::default().data("[DONE]"));

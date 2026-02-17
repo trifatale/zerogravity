@@ -374,6 +374,11 @@ async fn gemini_sync(
     if has_custom_tools {
         let start = std::time::Instant::now();
         while start.elapsed().as_secs() < timeout {
+            // Check for upstream errors from MITM (Google API errors)
+            if let Some(err) = state.mitm_store.take_upstream_error().await {
+                return upstream_err_response(&err);
+            }
+
             // Check for function calls
             let captured = state.mitm_store.take_any_function_calls().await;
             if let Some(ref calls) = captured {
@@ -444,13 +449,17 @@ async fn gemini_sync(
             tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
         }
 
-        // Timeout
-        return Json(serde_json::json!({
-            "error": {
-                "message": "Request timed out",
-                "type": "timeout_error",
-            }
-        }))
+        // Timeout — return proper error with status code
+        return (
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            Json(serde_json::json!({
+                "error": {
+                    "message": format!("Timeout: no response from Google API after {timeout}s"),
+                    "type": "upstream_error",
+                    "code": 504,
+                }
+            })),
+        )
         .into_response();
     }
 
@@ -535,6 +544,21 @@ async fn gemini_stream(
         state.mitm_store.clear_response_async().await;
 
         while start.elapsed().as_secs() < timeout {
+            // Check for upstream errors from MITM (Google API errors)
+            if let Some(err) = state.mitm_store.take_upstream_error().await {
+                let error_msg = super::util::upstream_error_message(&err);
+                let error_type = super::util::upstream_error_type(&err);
+                yield Ok::<_, std::convert::Infallible>(Event::default().data(serde_json::to_string(&serde_json::json!({
+                    "error": {
+                        "message": error_msg,
+                        "type": error_type,
+                        "code": err.status,
+                    }
+                })).unwrap()));
+                yield Ok(Event::default().data("[DONE]".to_string()));
+                break;
+            }
+
             // ── Check for MITM-captured function calls FIRST ──
             let captured = state.mitm_store.take_any_function_calls().await;
             if let Some(ref calls) = captured {
@@ -705,16 +729,13 @@ async fn gemini_stream(
             tokio::time::sleep(tokio::time::Duration::from_millis(poll_ms)).await;
         }
 
-        // Timeout
+        // Timeout — emit proper error
         yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
-            "candidates": [{
-                "content": {
-                    "parts": [{"text": if last_text.is_empty() { "[Timeout]" } else { "" }}],
-                    "role": "model",
-                },
-                "finishReason": "STOP",
-            }],
-            "modelVersion": model_name,
+            "error": {
+                "message": format!("Timeout: no response from Google API after {timeout}s"),
+                "type": "upstream_error",
+                "code": 504,
+            }
         })).unwrap_or_default()));
         yield Ok(Event::default().data("[DONE]"));
     };
