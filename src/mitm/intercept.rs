@@ -153,12 +153,10 @@ impl StreamingAccumulator {
                             }
                         }
                     }
-                    // Check for completion
+                    // Check for completion — any finishReason means response is done
                     if let Some(reason) = candidate["finishReason"].as_str() {
                         self.stop_reason = Some(reason.to_string());
-                        if reason == "STOP" {
-                            self.is_complete = true;
-                        }
+                        self.is_complete = true;
                         // Log non-STOP finish reasons
                         if reason != "STOP" {
                             info!(finish_reason = reason, "MITM: non-STOP finish reason");
@@ -588,5 +586,31 @@ data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"text
             "finishReason: STOP should be detected after reassembly"
         );
         assert_eq!(acc.stop_reason, Some("STOP".to_string()));
+    }
+
+    #[test]
+    fn test_function_call_finish_reason_sets_complete() {
+        let mut acc = StreamingAccumulator::new();
+
+        let event = "data: {\"response\": {\"candidates\": [{\"content\": {\"role\": \"model\", \"parts\": [{\"functionCall\": {\"name\": \"read_file\", \"args\": {\"path\": \"/foo\"}}}]}, \"finishReason\": \"FUNCTION_CALL\"}], \"usageMetadata\": {\"promptTokenCount\": 50, \"candidatesTokenCount\": 5, \"totalTokenCount\": 55}, \"modelVersion\": \"gemini-3-flash\"}}\n";
+        parse_streaming_chunk(event, &mut acc);
+
+        assert!(acc.is_complete, "FUNCTION_CALL finishReason should set is_complete");
+        assert_eq!(acc.stop_reason, Some("FUNCTION_CALL".to_string()));
+        assert_eq!(acc.function_calls.len(), 1);
+        assert_eq!(acc.function_calls[0].name, "read_file");
+        assert_eq!(acc.output_tokens, 5);
+    }
+
+    #[test]
+    fn test_max_tokens_finish_reason_sets_complete() {
+        let mut acc = StreamingAccumulator::new();
+
+        let event = "data: {\"response\": {\"candidates\": [{\"content\": {\"role\": \"model\", \"parts\": [{\"text\": \"truncated...\"}]}, \"finishReason\": \"MAX_TOKENS\"}], \"usageMetadata\": {\"promptTokenCount\": 50, \"candidatesTokenCount\": 100, \"totalTokenCount\": 150}}}\n";
+        parse_streaming_chunk(event, &mut acc);
+
+        assert!(acc.is_complete, "MAX_TOKENS finishReason should set is_complete");
+        assert_eq!(acc.stop_reason, Some("MAX_TOKENS".to_string()));
+        assert_eq!(acc.response_text, "truncated...");
     }
 }

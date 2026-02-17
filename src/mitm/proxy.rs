@@ -602,9 +602,11 @@ async fn handle_http_over_tls(
                     let last_calls = store.get_last_function_calls().await;
                     let generation_params = store.get_generation_params().await;
                     let pending_image = store.take_pending_image().await;
+                    let tool_rounds = store.take_tool_rounds().await;
 
                     let tool_ctx = if tools.is_some()
                         || !pending_results.is_empty()
+                        || !tool_rounds.is_empty()
                         || generation_params.is_some()
                         || pending_image.is_some()
                     {
@@ -615,6 +617,7 @@ async fn handle_http_over_tls(
                             last_calls,
                             generation_params,
                             pending_image,
+                            tool_rounds,
                         })
                     } else {
                         None

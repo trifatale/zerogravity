@@ -60,6 +60,18 @@ pub struct PendingToolResult {
     pub result: serde_json::Value,
 }
 
+/// A single round of tool calling: the model's function calls paired with
+/// the client's execution results.
+///
+/// In multi-step tool use, each round has its own calls and results.
+/// This preserves per-turn data so history rewriting can map each
+/// "Tool call completed" model turn to the correct functionCall/functionResponse.
+#[derive(Debug, Clone)]
+pub struct ToolRound {
+    pub calls: Vec<CapturedFunctionCall>,
+    pub results: Vec<PendingToolResult>,
+}
+
 /// An upstream error captured from Google's API response.
 /// Stored by the MITM proxy so API handlers can return it to the client
 /// instead of hanging forever waiting for a response that won't come.
@@ -152,6 +164,9 @@ pub struct MitmStore {
     call_id_to_name: Arc<RwLock<HashMap<String, String>>>,
     /// Last captured function calls (for conversation history rewriting).
     last_function_calls: Arc<RwLock<Vec<CapturedFunctionCall>>>,
+    /// Multi-round tool call history for correct per-turn history rewriting.
+    /// Set by completions/responses handler, consumed by modify_request.
+    tool_rounds: Arc<RwLock<Vec<ToolRound>>>,
 
     // ── Cascade correlation ──────────────────────────────────────────────
     /// Active cascade ID set by the API layer before sending a message.
@@ -223,6 +238,7 @@ impl MitmStore {
             pending_tool_results: Arc::new(RwLock::new(Vec::new())),
             call_id_to_name: Arc::new(RwLock::new(HashMap::new())),
             last_function_calls: Arc::new(RwLock::new(Vec::new())),
+            tool_rounds: Arc::new(RwLock::new(Vec::new())),
             active_cascade_id: Arc::new(RwLock::new(None)),
             captured_response_text: Arc::new(RwLock::new(None)),
             captured_thinking_text: Arc::new(RwLock::new(None)),
@@ -509,6 +525,16 @@ impl MitmStore {
     /// Get the last captured function calls.
     pub async fn get_last_function_calls(&self) -> Vec<CapturedFunctionCall> {
         self.last_function_calls.read().await.clone()
+    }
+
+    /// Store multi-round tool call history for correct per-turn history rewriting.
+    pub async fn set_tool_rounds(&self, rounds: Vec<ToolRound>) {
+        *self.tool_rounds.write().await = rounds;
+    }
+
+    /// Take (consume) multi-round tool call history.
+    pub async fn take_tool_rounds(&self) -> Vec<ToolRound> {
+        std::mem::take(&mut *self.tool_rounds.write().await)
     }
 
     // ── Direct response capture (bypass LS) ──────────────────────────────
