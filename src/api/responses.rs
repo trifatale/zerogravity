@@ -269,14 +269,19 @@ pub(crate) async fn handle_responses(
                 result: result_value,
             });
         }
-        // Attach results to the latest open ToolRound (pushed by proxy.rs)
-        state
-            .mitm_store
-            .attach_tool_round_results(pending)
-            .await;
+        // Build a ToolRound from the MITM-captured function calls + client results.
+        // get_last_function_calls() has the calls from Google's previous response.
+        // We take existing accumulated rounds and append this new round.
+        let last_calls = state.mitm_store.get_last_function_calls().await;
+        let mut rounds = state.mitm_store.take_tool_rounds().await;
+        rounds.push(crate::mitm::store::ToolRound {
+            calls: last_calls,
+            results: pending,
+        });
+        state.mitm_store.set_tool_rounds(rounds).await;
         info!(
             count = tool_results.len(),
-            "Stored tool results for MITM injection (attached to tool round)"
+            "Stored tool results for MITM injection (built tool round)"
         );
     }
 

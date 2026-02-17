@@ -602,7 +602,7 @@ async fn handle_http_over_tls(
                     let last_calls = store.get_last_function_calls().await;
                     let generation_params = store.get_generation_params().await;
                     let pending_image = store.take_pending_image().await;
-                    let tool_rounds = store.take_tool_rounds().await;
+                    let tool_rounds = store.get_tool_rounds().await;
 
                     let tool_ctx = if tools.is_some()
                         || !pending_results.is_empty()
@@ -826,7 +826,6 @@ async fn handle_http_over_tls(
                                         .await;
                                 }
                                 store.set_last_function_calls(calls.clone()).await;
-                                store.push_tool_round_calls(calls.clone()).await;
                                 info!(
                                     "MITM: stored {} function call(s) from initial body",
                                     calls.len()
@@ -903,7 +902,6 @@ async fn handle_http_over_tls(
                                 .await;
                         }
                         store.set_last_function_calls(calls.clone()).await;
-                        store.push_tool_round_calls(calls.clone()).await;
                         info!(
                             "MITM: stored {} function call(s) from body chunk",
                             calls.len()

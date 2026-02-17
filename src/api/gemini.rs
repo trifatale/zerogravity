@@ -229,14 +229,19 @@ pub(crate) async fn handle_gemini(
             }
         }
         if !pending.is_empty() {
-            state
-                .mitm_store
-                .attach_tool_round_results(pending)
-                .await;
+            // Build a ToolRound from captured function calls + client results.
+            // Accumulate with existing rounds for multi-round history rewriting.
+            let last_calls = state.mitm_store.get_last_function_calls().await;
+            let mut rounds = state.mitm_store.take_tool_rounds().await;
+            rounds.push(crate::mitm::store::ToolRound {
+                calls: last_calls,
+                results: pending,
+            });
+            state.mitm_store.set_tool_rounds(rounds).await;
         }
         info!(
             count = results.len(),
-            "Stored Gemini-native tool results for MITM injection (attached to tool round)"
+            "Stored Gemini-native tool results for MITM injection (built tool round)"
         );
     }
 

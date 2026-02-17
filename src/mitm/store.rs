@@ -484,6 +484,8 @@ impl MitmStore {
     pub async fn clear_tools(&self) {
         *self.active_tools.write().await = None;
         *self.active_tool_config.write().await = None;
+        // Also clear accumulated tool rounds to prevent stale data
+        self.tool_rounds.write().await.clear();
     }
 
     /// Set active tool config (Gemini toolConfig format).
@@ -535,6 +537,13 @@ impl MitmStore {
     /// Take (consume) multi-round tool call history.
     pub async fn take_tool_rounds(&self) -> Vec<ToolRound> {
         std::mem::take(&mut *self.tool_rounds.write().await)
+    }
+
+    /// Get (non-destructive clone) multi-round tool call history.
+    /// Used by proxy.rs to read rounds without consuming them, so they
+    /// persist across multiple LS requests in the same cascade.
+    pub async fn get_tool_rounds(&self) -> Vec<ToolRound> {
+        self.tool_rounds.read().await.clone()
     }
 
     /// Push a new tool round from Google's response (calls only, results empty).
