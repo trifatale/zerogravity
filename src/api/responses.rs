@@ -599,7 +599,7 @@ async fn handle_responses_sync(
         let start = std::time::Instant::now();
         while start.elapsed().as_secs() < timeout {
             // Check for function calls
-            let captured = state.mitm_store.take_any_function_calls().await;
+            let captured = state.mitm_store.take_function_calls(&cascade_id).await;
             if let Some(ref raw_calls) = captured {
                 let calls: Vec<_> = if let Some(max) = params.max_tool_calls {
                     raw_calls.iter().take(max as usize).collect()
@@ -715,7 +715,7 @@ async fn handle_responses_sync(
     let msg_id = format!("msg_{}", uuid::Uuid::new_v4().to_string().replace('-', ""));
 
     // Check for captured function calls from MITM (clears the active flag)
-    let captured_tool_calls = state.mitm_store.take_any_function_calls().await;
+    let captured_tool_calls = state.mitm_store.take_function_calls(&cascade_id).await;
 
     // Enforce max_tool_calls limit
     let captured_tool_calls = captured_tool_calls.map(|mut calls| {
@@ -909,7 +909,7 @@ async fn handle_responses_stream(
                 }
 
                 // Check for function calls first
-                let captured = state.mitm_store.take_any_function_calls().await;
+                let captured = state.mitm_store.take_function_calls(&cascade_id).await;
                 if let Some(ref raw_calls) = captured {
                     let calls: Vec<_> = if let Some(max) = params.max_tool_calls {
                         raw_calls.iter().take(max as usize).collect()
