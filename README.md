@@ -24,6 +24,8 @@
 >
 > Star the repo so more people can find it while it still works. Issues and PRs are welcome.
 
+> **Should this stay open source?** [I need your help. Read the discussion and share your thoughts.](https://github.com/NikkeTryHard/zerogravity/discussions/10)
+
 ---
 
 ## Skip Reading This — It's the Age of AI
