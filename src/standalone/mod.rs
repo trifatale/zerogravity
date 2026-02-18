@@ -9,6 +9,7 @@ mod discovery;
 mod spawn;
 mod stub;
 
+use crate::platform::{self, Platform};
 use std::process::Command;
 use tracing::info;
 use uuid::Uuid;
@@ -16,24 +17,13 @@ use uuid::Uuid;
 // Re-export public API
 pub use spawn::StandaloneLS;
 
-/// Default path to the LS binary.
-const LS_BINARY_PATH: &str =
-    "/usr/share/antigravity/resources/app/extensions/antigravity/bin/language_server_linux_x64";
-
-/// App root for ANTIGRAVITY_EDITOR_APP_ROOT env var.
-const APP_ROOT: &str = "/usr/share/antigravity/resources/app";
-
-/// Data directory for the standalone LS.
-const DATA_DIR: &str = "/tmp/zerogravity-standalone";
-
-/// System user for UID-scoped iptables isolation.
-const LS_USER: &str = "zerogravity-ls";
-
-/// Path for the compiled dns_redirect.so preload library.
-const DNS_REDIRECT_SO_PATH: &str = "/tmp/zerogravity-dns-redirect.so";
-
-/// Source file for the DNS redirect preload library (relative to binary).
+/// Source for the DNS redirect preload library (compiled at runtime, Linux only).
 const DNS_REDIRECT_C_SOURCE: &str = include_str!("../mitm/dns_redirect.c");
+
+/// Get platform-resolved paths. Convenience accessor.
+pub(crate) fn paths() -> Platform {
+    Platform::detect()
+}
 
 /// Config needed to bootstrap the standalone LS.
 ///
@@ -76,14 +66,17 @@ pub fn discover_main_ls_config() -> Result<MainLSConfig, String> {
 
 /// Build the dns_redirect.so preload library if it doesn't already exist.
 ///
-/// The library hooks `getaddrinfo()` via LD_PRELOAD to redirect Google API
-/// domain lookups to 127.0.0.1. This is needed because the LS binary uses
-/// CGO for DNS resolution (libc getaddrinfo) but raw syscalls for connect(),
-/// so only DNS can be intercepted via LD_PRELOAD.
+/// Linux only — hooks `getaddrinfo()` via LD_PRELOAD to redirect Google API
+/// domain lookups to 127.0.0.1.
 ///
 /// Returns the path to the .so on success, None on failure.
 fn build_dns_redirect_so() -> Option<String> {
-    let so_path = DNS_REDIRECT_SO_PATH;
+    if !platform::supports_ld_preload() {
+        return None;
+    }
+
+    let p = paths();
+    let so_path = &p.dns_redirect_so_path;
 
     // Skip rebuild if already exists
     if std::path::Path::new(so_path).exists() {
@@ -99,13 +92,12 @@ fn build_dns_redirect_so() -> Option<String> {
 
     // Compile: gcc -shared -fPIC -o dns_redirect.so dns_redirect.c -ldl
     let output = Command::new("gcc")
-        .args(["-shared", "-fPIC", "-o", so_path, &c_path, "-ldl"])
+        .args(["-shared", "-fPIC", "-o", so_path.as_str(), &c_path, "-ldl"])
         .output();
 
     match output {
         Ok(out) if out.status.success() => {
             info!("Built dns_redirect.so at {so_path}");
-            // Clean up source
             let _ = std::fs::remove_file(&c_path);
             Some(so_path.to_string())
         }

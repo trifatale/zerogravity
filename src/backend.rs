@@ -51,7 +51,7 @@ static STATIC_HEADERS: LazyLock<HeaderMap> = LazyLock::new(|| {
     h.insert(HeaderName::from_static("sec-ch-ua-mobile"), hv("?0"));
     h.insert(
         HeaderName::from_static("sec-ch-ua-platform"),
-        hv("\"Linux\""),
+        hv(&format!("\"{}\"", crate::platform::Platform::detect().os_name)),
     );
     h.insert("Sec-Fetch-Dest", hv("empty"));
     h.insert("Sec-Fetch-Mode", hv("cors"));
@@ -499,12 +499,11 @@ impl Backend {
 
 fn discover() -> Result<BackendInner, String> {
     // Try to find the real LS binary first (when MITM wrapper is installed,
-    // the wrapper is a shell script named language_server_linux_x64, while
-    // the real binary is language_server_linux_x64.real)
+    // the wrapper is a shell script, while the real binary has .real suffix)
     let pid_output = Command::new("sh")
         .args([
             "-c",
-            "pgrep -f 'language_server_linux_x64\\.real' | head -1",
+            "pgrep -f 'language_server.*\\.real' | head -1",
         ])
         .output()
         .map_err(|e| format!("pgrep failed: {e}"))?;
@@ -513,10 +512,10 @@ fn discover() -> Result<BackendInner, String> {
         .trim()
         .to_string();
 
-    // Fallback: find any language_server_linux process
+    // Fallback: find any language_server process
     if pid.is_empty() {
         let pid_output = Command::new("sh")
-            .args(["-c", "pgrep -f language_server_linux | head -1"])
+            .args(["-c", "pgrep -f language_server | head -1"])
             .output()
             .map_err(|e| format!("pgrep failed: {e}"))?;
         pid = String::from_utf8_lossy(&pid_output.stdout)
@@ -611,8 +610,7 @@ fn discover() -> Result<BackendInner, String> {
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let path = format!("{home}/.config/zerogravity/token");
+            let path = token_file_path();
             fs::read_to_string(&path)
                 .ok()
                 .map(|s| s.trim().to_string())

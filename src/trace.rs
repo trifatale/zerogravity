@@ -20,11 +20,7 @@ pub struct TraceCollector {
 
 impl TraceCollector {
     pub fn new(enabled: bool) -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let traces_dir = PathBuf::from(home)
-            .join(".config")
-            .join("zerogravity")
-            .join("traces");
+        let traces_dir = crate::platform::Platform::detect().traces_dir;
         Self {
             enabled,
             traces_dir,

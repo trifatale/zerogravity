@@ -1,8 +1,9 @@
 //! StandaloneLS — process lifecycle (spawn, wait, kill).
 
-use super::discovery::{cleanup_orphaned_ls, find_free_port, find_ls_pid_for_user, has_ls_user, read_oauth_from_state_db};
+use super::discovery::{cleanup_orphaned_ls, find_free_port, find_ls_pid_for_user, read_oauth_from_state_db};
 use super::stub::stub_handle_connection;
-use super::{build_dns_redirect_so, MainLSConfig, StandaloneMitmConfig, APP_ROOT, DATA_DIR, LS_BINARY_PATH, LS_USER};
+use super::{build_dns_redirect_so, paths, MainLSConfig, StandaloneMitmConfig};
+use crate::platform;
 use crate::constants;
 use crate::proto;
 use std::io::Write;
@@ -57,13 +58,16 @@ impl StandaloneLS {
             1, // DETECT_AND_USE_PROXY_ENABLED
         );
 
+        let p = paths();
+        let data_dir = &p.data_dir;
+
         // Setup data dir (mode 1777 so both current user and zerogravity-ls can write)
-        let gemini_dir = format!("{DATA_DIR}/.gemini");
-        let app_data_dir = format!("{DATA_DIR}/.gemini/zerogravity-standalone");
+        let gemini_dir = format!("{data_dir}/.gemini");
+        let app_data_dir = format!("{data_dir}/.gemini/zerogravity-standalone");
         let annotations_dir = format!("{app_data_dir}/annotations");
         let brain_dir = format!("{app_data_dir}/brain");
         for dir in [
-            DATA_DIR,
+            data_dir.as_str(),
             &gemini_dir,
             &app_data_dir,
             &annotations_dir,
@@ -83,7 +87,7 @@ impl StandaloneLS {
             eprintln!(
                 "\n  ⚠ Data dir {} is not writable (owned by another user from previous sudo run)\n  \
                  Fix with: sudo chmod -R a+rwX {}\n",
-                app_data_dir, DATA_DIR
+                app_data_dir, data_dir
             );
         } else {
             let _ = std::fs::remove_file(&test_path);
@@ -142,9 +146,7 @@ impl StandaloneLS {
                             .ok()
                             .filter(|s| !s.is_empty())
                             .or_else(|| {
-                                let home = std::env::var("HOME").unwrap_or_default();
-                                let path = format!("{home}/.config/zerogravity/token");
-                                std::fs::read_to_string(&path)
+                                std::fs::read_to_string(&p.token_path)
                                     .ok()
                                     .map(|s| s.trim().to_string())
                                     .filter(|s| !s.is_empty())
@@ -234,7 +236,7 @@ impl StandaloneLS {
 
         // Build env vars for the LS process
         let mut env_vars: Vec<(String, String)> =
-            vec![("ANTIGRAVITY_EDITOR_APP_ROOT".into(), APP_ROOT.into())];
+            vec![("ANTIGRAVITY_EDITOR_APP_ROOT".into(), p.app_root.clone())];
 
         // If MITM is enabled, add SSL + proxy env vars
         if let Some(mitm) = mitm_config {
@@ -242,9 +244,9 @@ impl StandaloneLS {
             // need a combined bundle: system CAs + our MITM CA
             // Write to /tmp — accessible by zerogravity-ls user
             // (user's ~/.config/ is not traversable by other UIDs)
-            let combined_ca_path = "/tmp/zerogravity-mitm-ca.pem".to_string();
+            let combined_ca_path = format!("{}/mitm-ca.pem", data_dir);
             let system_ca =
-                std::fs::read_to_string("/etc/ssl/certs/ca-certificates.crt").unwrap_or_default();
+                std::fs::read_to_string(&p.ca_cert_path).unwrap_or_default();
             let mitm_ca = std::fs::read_to_string(&mitm.ca_cert_path)
                 .map_err(|e| format!("Failed to read MITM CA cert: {e}"))?;
             std::fs::write(&combined_ca_path, format!("{system_ca}\n{mitm_ca}"))
@@ -271,7 +273,7 @@ impl StandaloneLS {
             // OR when running in headless mode (no sudo at all).
             // With iptables, all outbound traffic is transparently redirected at the
             // kernel level — setting HTTPS_PROXY on top causes double-proxying.
-            if headless || !has_ls_user() {
+            if headless || !platform::supports_uid_isolation() {
                 // proxy_addr already includes the scheme (e.g. "http://127.0.0.1:8742")
                 env_vars.push(("HTTPS_PROXY".into(), mitm.proxy_addr.clone()));
                 env_vars.push(("HTTP_PROXY".into(), mitm.proxy_addr.clone()));
@@ -286,7 +288,7 @@ impl StandaloneLS {
                     env_vars.push(("LD_PRELOAD".into(), so));
                     env_vars.push((
                         "DNS_REDIRECT_LOG".into(),
-                        "/tmp/zerogravity-dns-redirect.log".into(),
+                        format!("{data_dir}/dns-redirect.log"),
                     ));
                 }
             }
@@ -294,21 +296,23 @@ impl StandaloneLS {
 
         // In headless mode, never use sudo — run as current user
         // In normal mode, use sudo if 'zerogravity-ls' user exists
-        let use_sudo = !headless && has_ls_user();
+        let use_sudo = !headless && platform::supports_uid_isolation();
+        let ls_binary = &p.ls_binary_path;
+        let ls_user = &p.ls_user;
 
         let mut cmd = if use_sudo {
-            info!("Using UID isolation: spawning LS as 'zerogravity-ls' user");
+            info!("Using UID isolation: spawning LS as '{}' user", ls_user);
             let mut c = Command::new("sudo");
-            c.args(["-n", "-u", LS_USER, "--", "/usr/bin/env"]);
+            c.args(["-n", "-u", ls_user.as_str(), "--", "/usr/bin/env"]);
             for (k, v) in &env_vars {
                 c.arg(format!("{k}={v}"));
             }
-            c.arg(LS_BINARY_PATH);
+            c.arg(ls_binary.as_str());
             c.args(&args);
             c
         } else {
             debug!("Spawning LS as current user");
-            let mut c = Command::new(LS_BINARY_PATH);
+            let mut c = Command::new(ls_binary.as_str());
             c.args(&args);
             for (k, v) in &env_vars {
                 c.env(k, v);
@@ -317,7 +321,7 @@ impl StandaloneLS {
         };
 
         // Capture stderr for debugging — logs to /tmp so we can diagnose LS failures
-        let stderr_file = std::fs::File::create("/tmp/zerogravity-ls-debug.log")
+        let stderr_file = std::fs::File::create(format!("{data_dir}/ls-debug.log"))
             .map_err(|e| format!("Failed to create LS debug log: {e}"))?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -343,7 +347,7 @@ impl StandaloneLS {
             // Give sudo a moment to spawn the real process
             std::thread::sleep(std::time::Duration::from_millis(500));
             // Find the LS process owned by zerogravity-ls user
-            find_ls_pid_for_user(LS_USER).ok()
+            find_ls_pid_for_user(ls_user).ok()
         } else {
             Some(child.id())
         };
@@ -423,10 +427,11 @@ impl StandaloneLS {
         if self.use_sudo {
             // The child is sudo which already exited. Kill the actual LS.
             if let Some(pid) = self.ls_pid {
-                info!(pid, "Killing LS process via sudo -u {}", LS_USER);
+                let ls_user = &paths().ls_user;
+                info!(pid, "Killing LS process via sudo -u {}", ls_user);
                 // Run kill AS the zerogravity-ls user (same UID can signal)
                 let ok = std::process::Command::new("sudo")
-                    .args(["-n", "-u", LS_USER, "kill", "-TERM", &pid.to_string()])
+                    .args(["-n", "-u", ls_user.as_str(), "kill", "-TERM", &pid.to_string()])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -437,7 +442,7 @@ impl StandaloneLS {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     // Force kill if still alive
                     let _ = std::process::Command::new("sudo")
-                        .args(["-n", "-u", LS_USER, "kill", "-KILL", &pid.to_string()])
+                        .args(["-n", "-u", ls_user.as_str(), "kill", "-KILL", &pid.to_string()])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();

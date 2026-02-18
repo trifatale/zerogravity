@@ -8,6 +8,7 @@ mod api;
 mod backend;
 mod constants;
 mod mitm;
+mod platform;
 mod proto;
 mod quota;
 mod session;
@@ -123,7 +124,7 @@ async fn main() {
                 .status();
             // Also kill any leftover standalone LS processes
             let _ = std::process::Command::new("pkill")
-                .args(["-f", "language_server_linux.*antigravity-standalone"])
+                .args(["-f", "language_server.*antigravity-standalone"])
                 .status();
             // Retry once
             match tokio::net::TcpListener::bind(&addr).await {
@@ -240,8 +241,7 @@ async fn main() {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_default();
-                let path = format!("{home}/.config/zerogravity/token");
+                let path = crate::constants::token_file_path();
                 std::fs::read_to_string(&path)
                     .ok()
                     .map(|s| s.trim().to_string())
@@ -483,6 +483,7 @@ fn check_wrapper_installed() -> bool {
 }
 
 /// Find the LS binary path by reading /proc/<pid>/exe for known language server processes.
+#[cfg(target_os = "linux")]
 fn find_ls_binary_path() -> Option<String> {
     // Try all running processes, look for ones that look like the LS
     let proc = std::path::Path::new("/proc");
@@ -505,6 +506,8 @@ fn find_ls_binary_path() -> Option<String> {
                 let target_clean = target_str.trim_end_matches(" (deleted)");
                 // Match any binary that looks like the Antigravity LS
                 if target_clean.contains("language_server_linux")
+                    || target_clean.contains("language_server_darwin")
+                    || target_clean.contains("language_server_windows")
                     || target_clean.contains("antigravity-language-server")
                 {
                     // Strip .real suffix — if the wrapper exec'd the backup, we want the base name
@@ -517,10 +520,12 @@ fn find_ls_binary_path() -> Option<String> {
     None
 }
 
+#[cfg(not(target_os = "linux"))]
+fn find_ls_binary_path() -> Option<String> {
+    None
+}
+
 /// Get the data directory for storing MITM CA cert/key.
 fn dirs_data_dir() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    std::path::PathBuf::from(home)
-        .join(".config")
-        .join("zerogravity")
+    crate::platform::Platform::detect().config_dir
 }

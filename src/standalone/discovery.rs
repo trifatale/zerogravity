@@ -1,6 +1,7 @@
 //! LS process discovery — finding, inspecting, and managing LS processes.
 
-use super::{MainLSConfig, LS_USER};
+use super::{paths, MainLSConfig};
+use crate::platform;
 use crate::proto::wire::extract_proto_string;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
@@ -87,6 +88,8 @@ pub(super) fn find_main_ls_pid() -> Result<String, String> {
             let target_clean = target_str.trim_end_matches(" (deleted)");
             // Must be the actual LS binary, not a bash script
             if target_clean.contains("language_server_linux")
+                || target_clean.contains("language_server_darwin")
+                || target_clean.contains("language_server_windows")
                 || target_clean.contains("antigravity-language-server")
             {
                 return Ok(name_str.to_string());
@@ -107,18 +110,9 @@ pub(super) fn find_free_port() -> Result<u16, String> {
         .map_err(|e| format!("Failed to get port: {e}"))
 }
 
-/// Check if the dedicated LS system user exists.
-///
-/// When the user exists, the proxy spawns the LS as that UID so iptables
-/// can scope the :443 redirect to only the standalone LS process.
+/// Check if the dedicated LS system user exists (Linux only).
 pub(super) fn has_ls_user() -> bool {
-    Command::new("id")
-        .args(["-u", LS_USER])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    platform::supports_uid_isolation()
 }
 
 /// Find the PID of a language_server process owned by a specific user.
@@ -126,7 +120,7 @@ pub(super) fn has_ls_user() -> bool {
 /// Used to discover the actual LS process after sudo spawns it as a different user.
 pub(super) fn find_ls_pid_for_user(user: &str) -> Result<u32, String> {
     let output = Command::new("pgrep")
-        .args(["-u", user, "-f", "language_server_linux"])
+        .args(["-u", user, "-f", "language_server"])
         .output()
         .map_err(|e| format!("pgrep failed: {e}"))?;
 
@@ -152,9 +146,11 @@ pub(super) fn cleanup_orphaned_ls() {
         return;
     }
 
-    // Find all LS processes owned by antigravity-ls user
+    let ls_user = &paths().ls_user;
+
+    // Find all LS processes owned by the LS user
     let output = Command::new("pgrep")
-        .args(["-u", LS_USER, "-f", "language_server_linux"])
+        .args(["-u", ls_user.as_str(), "-f", "language_server"])
         .output();
 
     let pids: Vec<u32> = match output {
@@ -180,7 +176,7 @@ pub(super) fn cleanup_orphaned_ls() {
     // and the sudoers rule allows ALL commands as antigravity-ls.
     for pid in &pids {
         let ok = Command::new("sudo")
-            .args(["-n", "-u", LS_USER, "kill", "-TERM", &pid.to_string()])
+            .args(["-n", "-u", ls_user.as_str(), "kill", "-TERM", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -204,7 +200,7 @@ pub(super) fn cleanup_orphaned_ls() {
 
     // Force-kill any survivors
     let still_alive = Command::new("pgrep")
-        .args(["-u", LS_USER, "-f", "language_server_linux"])
+        .args(["-u", ls_user.as_str(), "-f", "language_server"])
         .output()
         .map(|o| !o.stdout.is_empty())
         .unwrap_or(false);
@@ -213,7 +209,7 @@ pub(super) fn cleanup_orphaned_ls() {
         info!("Orphaned LS still alive, force killing");
         for pid in &pids {
             let _ = Command::new("sudo")
-                .args(["-n", "-u", LS_USER, "kill", "-KILL", &pid.to_string()])
+                .args(["-n", "-u", ls_user.as_str(), "kill", "-KILL", &pid.to_string()])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -222,14 +218,14 @@ pub(super) fn cleanup_orphaned_ls() {
 
         // Final check
         let still_alive = Command::new("pgrep")
-            .args(["-u", LS_USER, "-f", "language_server_linux"])
+            .args(["-u", ls_user.as_str(), "-f", "language_server"])
             .output()
             .map(|o| !o.stdout.is_empty())
             .unwrap_or(false);
 
         if still_alive {
             eprintln!("\n  \x1b[1;31m⚠ Cannot kill orphaned LS process\x1b[0m");
-            eprintln!("  Run: \x1b[1msudo pkill -u {LS_USER} -f language_server_linux\x1b[0m\n");
+            eprintln!("  Run: \x1b[1msudo pkill -u {} -f language_server\x1b[0m\n", ls_user);
         }
     } else {
         info!("Orphaned LS processes cleaned up");
@@ -244,8 +240,7 @@ pub(super) fn cleanup_orphaned_ls() {
 pub(super) fn read_oauth_from_state_db() -> Option<(String, Vec<u8>)> {
     use base64::Engine;
 
-    let home = std::env::var("HOME").ok()?;
-    let db_path = format!("{home}/.config/Antigravity/User/globalStorage/state.vscdb");
+    let db_path = paths().state_db_path;
 
     // Check the DB file exists
     if !std::path::Path::new(&db_path).exists() {
