@@ -29,13 +29,19 @@ pub(crate) const MODELS: &[ModelDef] = &[
         label: "Claude Opus 4.5 (Thinking)",
     },
     ModelDef {
+        name: "gemini-3-pro",
+        ag_id: "MODEL_PLACEHOLDER_M8",
+        model_enum: 1008,
+        label: "Gemini 3 Pro (High)",
+    },
+    ModelDef {
         name: "gemini-3-pro-high",
         ag_id: "MODEL_PLACEHOLDER_M8",
         model_enum: 1008,
         label: "Gemini 3 Pro (High)",
     },
     ModelDef {
-        name: "gemini-3-pro",
+        name: "gemini-3-pro-low",
         ag_id: "MODEL_PLACEHOLDER_M7",
         model_enum: 1007,
         label: "Gemini 3 Pro (Low)",
