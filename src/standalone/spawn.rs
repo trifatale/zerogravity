@@ -281,15 +281,23 @@ impl StandaloneLS {
                 // even the CodeAssistClient which has Proxy:nil hardcoded.
                 let so_path = build_dns_redirect_so();
                 if let Some(ref so) = so_path {
-                    info!(path = %so, "Enabling LD_PRELOAD DNS redirect for headless MITM");
-                    env_vars.push(("LD_PRELOAD".into(), so.clone()));
+                    info!(path = %so, "Enabling DNS redirect preload for headless MITM");
+                    #[cfg(target_os = "macos")]
+                    {
+                        env_vars.push(("DYLD_INSERT_LIBRARIES".into(), so.clone()));
+                        env_vars.push(("DYLD_FORCE_FLAT_NAMESPACE".into(), "1".into()));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        env_vars.push(("LD_PRELOAD".into(), so.clone()));
+                    }
                     env_vars.push((
                         "DNS_REDIRECT_LOG".into(),
                         format!("{data_dir}/dns-redirect.log"),
                     ));
                     // Force Go binaries to use cgo (libc) DNS resolver instead of
-                    // the pure-Go resolver. Without this, LD_PRELOAD getaddrinfo()
-                    // hooks are bypassed because Go resolves DNS internally.
+                    // the pure-Go resolver. Without this, getaddrinfo hooks are
+                    // bypassed because Go resolves DNS internally.
                     env_vars.push(("GODEBUG".into(), "netdns=cgo".into()));
                 }
 

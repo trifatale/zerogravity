@@ -65,12 +65,12 @@ pub fn discover_main_ls_config() -> Result<MainLSConfig, String> {
     discovery::discover_main_ls_config()
 }
 
-/// Build the dns_redirect.so preload library if it doesn't already exist.
+/// Build the dns_redirect preload library if it doesn't already exist.
 ///
-/// Linux only — hooks `getaddrinfo()` via LD_PRELOAD to redirect Google API
-/// domain lookups to 127.0.0.1.
+/// Linux/macOS — hooks `getaddrinfo()` via LD_PRELOAD/DYLD_INSERT_LIBRARIES
+/// to redirect Google API domain lookups to 127.0.0.1.
 ///
-/// Returns the path to the .so on success, None on failure.
+/// Returns the path to the shared library on success, None on failure.
 fn build_dns_redirect_so() -> Option<String> {
     if !platform::supports_ld_preload() {
         return None;
@@ -91,10 +91,15 @@ fn build_dns_redirect_so() -> Option<String> {
         return None;
     }
 
-    // Compile: gcc -shared -fPIC -o dns_redirect.so dns_redirect.c -ldl
-    let output = Command::new("gcc")
-        .args(["-shared", "-fPIC", "-o", so_path.as_str(), &c_path, "-ldl"])
-        .output();
+    let output = if cfg!(target_os = "macos") {
+        Command::new("cc")
+            .args(["-dynamiclib", "-o", so_path.as_str(), &c_path])
+            .output()
+    } else {
+        Command::new("gcc")
+            .args(["-shared", "-fPIC", "-o", so_path.as_str(), &c_path, "-ldl"])
+            .output()
+    };
 
     match output {
         Ok(out) if out.status.success() => {
