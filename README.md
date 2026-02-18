@@ -36,7 +36,7 @@ zg start
 | `POST`     | `/v1/responses`                   | Responses API (sync + streaming)     |
 | `POST`     | `/v1/chat/completions`            | Chat Completions API (OpenAI compat) |
 | `POST`     | `/v1beta/models/{model}:{action}` | Official Gemini v1beta routes        |
-| `GET/POST` | `/v1/search`                      | Web Search via Google grounding      |
+| `GET/POST` | `/v1/search`                      | Web Search via Google grounding ⚠️ WIP      |
 | `GET`      | `/v1/models`                      | List available models                |
 | `GET`      | `/v1/sessions`                    | List active sessions                 |
 | `DELETE`   | `/v1/sessions/{id}`               | Delete a session                     |
