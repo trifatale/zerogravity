@@ -9,6 +9,10 @@
 //! carries the `detect_and_use_proxy` enum, model selection, and version info.
 //! See `docs/ls-binary-analysis.md` for the full proto schema reverse engineering.
 
+pub mod wire;
+
+
+
 use crate::constants::{client_version, CLIENT_NAME};
 
 // ─── Wire primitives ────────────────────────────────────────────────────────

@@ -122,10 +122,17 @@ pub(crate) fn now_unix() -> u64 {
         .as_secs()
 }
 
+/// Default request timeout in seconds (used by serde defaults).
+pub(crate) fn default_timeout() -> u64 {
+    120
+}
+
+
+
 pub(crate) fn responses_sse_event(event_type: &str, data: serde_json::Value) -> Event {
     Event::default()
         .event(event_type)
-        .data(serde_json::to_string(&data).unwrap())
+        .data(serde_json::to_string(&data).unwrap_or_default())
 }
 
 // ─── Image extraction ────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ pub(crate) struct ResponsesRequest {
     pub stream: bool,
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    #[allow(dead_code)]
     pub conversation: Option<serde_json::Value>,
     #[serde(default = "default_true")]
     pub store: bool,
@@ -189,9 +190,7 @@ pub(crate) struct CompletionMessage {
     pub tool_call_id: Option<String>,
 }
 
-fn default_timeout() -> u64 {
-    120
-}
+use super::util::default_timeout;
 
 fn default_true() -> bool {
     true

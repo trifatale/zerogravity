@@ -16,7 +16,7 @@ use axum::{
 };
 use rand::Rng;
 use std::sync::Arc;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
 use super::polling::{
@@ -40,6 +40,7 @@ pub(crate) struct GeminiRequest {
     pub tool_config: Option<serde_json::Value>,
     /// Session/conversation ID.
     #[serde(default)]
+    #[allow(dead_code)]
     pub conversation: Option<serde_json::Value>,
     #[serde(default = "default_timeout")]
     pub timeout: u64,
@@ -81,17 +82,8 @@ pub(crate) struct GeminiRequest {
     pub response_schema: Option<serde_json::Value>,
 }
 
-fn default_timeout() -> u64 {
-    120
-}
+use super::util::default_timeout;
 
-fn extract_conversation_id(conv: &Option<serde_json::Value>) -> Option<String> {
-    match conv {
-        Some(serde_json::Value::String(s)) => Some(s.clone()),
-        Some(obj) => obj["id"].as_str().map(|s| s.to_string()),
-        None => None,
-    }
-}
 
 /// Build Gemini-format usageMetadata from MITM store.
 async fn build_usage_metadata(
@@ -247,157 +239,127 @@ async fn handle_gemini_inner(
         }
     };
 
-    // Store tools directly in Gemini format (no conversion needed!)
-    if let Some(ref tools) = body.tools {
-        if !tools.is_empty() {
-            state.mitm_store.set_tools(tools.clone()).await;
-            info!(
-                count = tools.len(),
-                "Stored Gemini-native tools for MITM injection"
-            );
-        } else {
-            state.mitm_store.clear_tools().await;
-        }
-    } else {
-        state.mitm_store.clear_tools().await;
-    }
-    if let Some(ref config) = body.tool_config {
-        state.mitm_store.set_tool_config(config.clone()).await;
-    }
+    // ── Build per-request state locally ──────────────────────────────────
 
-    // Handle tool results (Gemini format: functionResponse)
+    // Tools (already in Gemini format)
+    let tools = body.tools.as_ref().and_then(|t| {
+        if t.is_empty() { None } else {
+            info!(count = t.len(), "Gemini-native tools for MITM injection");
+            Some(t.clone())
+        }
+    });
+    let tool_config = body.tool_config.clone();
+
+    // Tool results → collect (ToolRound built after cascade_id is known)
+    let mut pending_tool_results: Vec<PendingToolResult> = Vec::new();
     if let Some(ref results) = body.tool_results {
-        let mut pending: Vec<PendingToolResult> = Vec::new();
         for r in results {
             if let Some(fr) = r.get("functionResponse") {
                 let name = fr["name"].as_str().unwrap_or("unknown").to_string();
                 let response = fr.get("response").cloned().unwrap_or(serde_json::json!({}));
-                // Legacy compat
-                state
-                    .mitm_store
-                    .add_tool_result(PendingToolResult {
-                        name: name.clone(),
-                        result: response.clone(),
-                    })
-                    .await;
-                pending.push(PendingToolResult {
+                pending_tool_results.push(PendingToolResult {
                     name,
                     result: response,
                 });
             }
         }
-        if !pending.is_empty() {
-            // Build a ToolRound from captured function calls + client results.
-            // Accumulate with existing rounds for multi-round history rewriting.
-            let last_calls = state.mitm_store.get_last_function_calls().await;
-            let mut rounds = state.mitm_store.take_tool_rounds().await;
-            rounds.push(crate::mitm::store::ToolRound {
-                calls: last_calls,
-                results: pending,
-            });
-            state.mitm_store.set_tool_rounds(rounds).await;
-        }
         info!(
             count = results.len(),
-            "Stored Gemini-native tool results for MITM injection (built tool round)"
+            "Gemini-native tool results (will build tool round after cascade_id)"
         );
     }
 
-    // Store generation parameters for MITM injection
-    {
-        use crate::mitm::store::GenerationParams;
-        let gp = GenerationParams {
-            temperature: body.temperature,
-            top_p: body.top_p,
-            top_k: body.top_k,
-            max_output_tokens: body.max_output_tokens,
-            stop_sequences: body.stop_sequences.clone(),
-            frequency_penalty: None,
-            presence_penalty: None,
-            reasoning_effort: body.thinking_level.clone(),
-            response_mime_type: body.response_mime_type.clone(),
-            response_schema: body.response_schema.clone(),
-            google_search: body.google_search,
-        };
-        if gp.temperature.is_some()
-            || gp.top_p.is_some()
-            || gp.top_k.is_some()
-            || gp.max_output_tokens.is_some()
-            || gp.stop_sequences.is_some()
-            || gp.reasoning_effort.is_some()
-            || gp.response_mime_type.is_some()
-            || gp.response_schema.is_some()
-            || gp.google_search
-        {
-            state.mitm_store.set_generation_params(gp).await;
-        } else {
-            state.mitm_store.clear_generation_params().await;
-        }
-    }
-
-    // Session/conversation management
-    let session_id_str = extract_conversation_id(&body.conversation);
-    let cascade_id = if let Some(ref sid) = session_id_str {
-        match state
-            .sessions
-            .get_or_create(Some(sid), || state.backend.create_cascade())
-            .await
-        {
-            Ok(sr) => sr.cascade_id,
-            Err(e) => {
-                return err_response(
-                    StatusCode::BAD_GATEWAY,
-                    format!("StartCascade failed: {e}"),
-                    "server_error",
-                );
-            }
-        }
-    } else {
-        match state.backend.create_cascade().await {
-            Ok(cid) => cid,
-            Err(e) => {
-                return err_response(
-                    StatusCode::BAD_GATEWAY,
-                    format!("StartCascade failed: {e}"),
-                    "server_error",
-                );
-            }
-        }
+    // Generation parameters
+    use crate::mitm::store::GenerationParams;
+    let gp = GenerationParams {
+        temperature: body.temperature,
+        top_p: body.top_p,
+        top_k: body.top_k,
+        max_output_tokens: body.max_output_tokens,
+        stop_sequences: body.stop_sequences.clone(),
+        frequency_penalty: None,
+        presence_penalty: None,
+        reasoning_effort: body.thinking_level.clone(),
+        response_mime_type: body.response_mime_type.clone(),
+        response_schema: body.response_schema.clone(),
+        google_search: body.google_search,
     };
-
-    // Send message
-    state.mitm_store.set_active_cascade(&cascade_id).await;
-    // Store real user text for MITM injection — LS gets a dummy prompt
-    state.mitm_store.set_pending_user_text(user_text.clone()).await;
-    // Store image for MITM injection (LS doesn't forward images to Google API)
-    if let Some(ref img) = image {
-        use base64::Engine;
-        state
-            .mitm_store
-            .set_pending_image(crate::mitm::store::PendingImage {
-                base64_data: base64::engine::general_purpose::STANDARD.encode(&img.data),
-                mime_type: img.mime_type.clone(),
-            })
-            .await;
-    }
-
-    // Pre-flight: install channel BEFORE send_message so the MITM proxy
-    // can grab it when the LS fires its API call.
-    let has_custom_tools = state.mitm_store.get_tools().await.is_some();
-    let mitm_rx = if has_custom_tools {
-        state.mitm_store.clear_response_async().await;
-        state.mitm_store.clear_upstream_error().await;
-        let _ = state.mitm_store.take_any_function_calls().await;
-        let (tx, rx) = tokio::sync::mpsc::channel(64);
-        state.mitm_store.set_channel(tx).await;
-        Some(rx)
+    let generation_params = if gp.temperature.is_some()
+        || gp.top_p.is_some()
+        || gp.top_k.is_some()
+        || gp.max_output_tokens.is_some()
+        || gp.stop_sequences.is_some()
+        || gp.reasoning_effort.is_some()
+        || gp.response_mime_type.is_some()
+        || gp.response_schema.is_some()
+        || gp.google_search
+    {
+        Some(gp)
     } else {
         None
     };
 
+    // Always create a new cascade for every request
+    let cascade_id = match state.backend.create_cascade().await {
+        Ok(cid) => cid,
+        Err(e) => {
+            return err_response(
+                StatusCode::BAD_GATEWAY,
+                format!("StartCascade failed: {e}"),
+                "server_error",
+            );
+        }
+    };
+
+    // Image for MITM injection
+    let pending_image = image.as_ref().map(|img| {
+        use base64::Engine;
+        crate::mitm::store::PendingImage {
+            base64_data: base64::engine::general_purpose::STANDARD.encode(&img.data),
+            mime_type: img.mime_type.clone(),
+        }
+    });
+
+    // Build event channel for streaming
+    let has_custom_tools = tools.is_some();
+    let (mitm_rx, event_tx) = if has_custom_tools {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        (Some(rx), Some(tx))
+    } else {
+        (None, None)
+    };
+
+    // Build tool rounds now that cascade_id is known
+    let mut tool_rounds: Vec<crate::mitm::store::ToolRound> = Vec::new();
+    if !pending_tool_results.is_empty() {
+        let last_calls = state.mitm_store.take_function_calls(&cascade_id).await
+            .unwrap_or_default();
+        tool_rounds.push(crate::mitm::store::ToolRound {
+            calls: last_calls,
+            results: pending_tool_results.clone(),
+        });
+    }
+
+    // Register all per-request state atomically
+    state.mitm_store.register_request(crate::mitm::store::RequestContext {
+        cascade_id: cascade_id.clone(),
+        pending_user_text: user_text.clone(),
+        event_channel: event_tx,
+        generation_params,
+        pending_image,
+        tools,
+        tool_config,
+        pending_tool_results,
+        tool_rounds,
+        last_function_calls: Vec::new(),
+        call_id_to_name: std::collections::HashMap::new(),
+        created_at: std::time::Instant::now(),
+    }).await;
+
+    // Send REAL user text to LS (no more dummy ".")
     match state
         .backend
-        .send_message_with_image(&cascade_id, ".", model.model_enum, image.as_ref())
+        .send_message_with_image(&cascade_id, &format!(".<cid:{}>", cascade_id), model.model_enum, image.as_ref())
         .await
     {
         Ok((200, _)) => {
@@ -408,7 +370,7 @@ async fn handle_gemini_inner(
             });
         }
         Ok((status, _)) => {
-            state.mitm_store.drop_channel().await;
+            state.mitm_store.remove_request(&cascade_id).await;
             return err_response(
                 StatusCode::BAD_GATEWAY,
                 format!("Antigravity returned {status}"),
@@ -416,7 +378,7 @@ async fn handle_gemini_inner(
             );
         }
         Err(e) => {
-            state.mitm_store.drop_channel().await;
+            state.mitm_store.remove_request(&cascade_id).await;
             return err_response(
                 StatusCode::BAD_GATEWAY,
                 format!("Send message failed: {e}"),
@@ -478,7 +440,7 @@ async fn gemini_sync(
                             })
                         })
                         .collect();
-                    state.mitm_store.drop_channel().await;
+                    state.mitm_store.remove_request(&cascade_id).await;
                     return Json(serde_json::json!({
                         "candidates": [{
                             "content": {
@@ -500,8 +462,8 @@ async fn gemini_sync(
                         // Thinking-only — LS needs to make a follow-up request.
                         // Reinstall channel and unblock gate.
                         let (new_tx, new_rx) = tokio::sync::mpsc::channel(64);
-                        state.mitm_store.set_channel(new_tx).await;
-                        state.mitm_store.clear_request_in_flight();
+                        state.mitm_store.set_channel(&cascade_id, new_tx).await;
+                        
                         let _ = state.mitm_store.take_any_function_calls().await;
                         rx = new_rx;
                         debug!(
@@ -515,7 +477,7 @@ async fn gemini_sync(
                         parts.push(serde_json::json!({"text": t, "thought": true}));
                     }
                     parts.push(serde_json::json!({"text": acc_text}));
-                    state.mitm_store.drop_channel().await;
+                    state.mitm_store.remove_request(&cascade_id).await;
                     return Json(serde_json::json!({
                         "candidates": [{
                             "content": {
@@ -530,14 +492,14 @@ async fn gemini_sync(
                     .into_response();
                 }
                 MitmEvent::UpstreamError(err) => {
-                    state.mitm_store.drop_channel().await;
+                    state.mitm_store.remove_request(&cascade_id).await;
                     return upstream_err_response(&err);
                 }
             }
         }
 
         // Timeout
-        state.mitm_store.drop_channel().await;
+        state.mitm_store.remove_request(&cascade_id).await;
         return (
             axum::http::StatusCode::GATEWAY_TIMEOUT,
             Json(serde_json::json!({
@@ -703,7 +665,7 @@ async fn gemini_stream(
                             "modelVersion": model_name,
                         })).unwrap_or_default()));
                         yield Ok(Event::default().data("[DONE]"));
-                        state.mitm_store.drop_channel().await;
+                        state.mitm_store.remove_request(&cascade_id).await;
                         return;
                     }
                     MitmEvent::ResponseComplete => {
@@ -722,15 +684,15 @@ async fn gemini_stream(
                                 "modelVersion": model_name,
                             })).unwrap_or_default()));
                             yield Ok(Event::default().data("[DONE]"));
-                            state.mitm_store.drop_channel().await;
+                            state.mitm_store.remove_request(&cascade_id).await;
                             return;
                         } else if !last_thinking.is_empty() && !did_unblock_ls {
                             // Thinking-only response — LS needs follow-up API calls.
                             // Create a new channel and unblock the gate.
                             did_unblock_ls = true;
                             let (new_tx, new_rx) = tokio::sync::mpsc::channel(64);
-                            state.mitm_store.set_channel(new_tx).await;
-                            state.mitm_store.clear_request_in_flight();
+                            state.mitm_store.set_channel(&cascade_id, new_tx).await;
+                            
                             let _ = state.mitm_store.take_any_function_calls().await;
                             rx = new_rx;
                             debug!(
@@ -752,7 +714,7 @@ async fn gemini_stream(
                             }
                         })).unwrap()));
                         yield Ok(Event::default().data("[DONE]"));
-                        state.mitm_store.drop_channel().await;
+                        state.mitm_store.remove_request(&cascade_id).await;
                         return;
                     }
                     MitmEvent::Usage(_) | MitmEvent::Grounding(_) => {}
@@ -760,7 +722,7 @@ async fn gemini_stream(
             }
 
             // Timeout or channel closed
-            state.mitm_store.drop_channel().await;
+            state.mitm_store.remove_request(&cascade_id).await;
             yield Ok::<_, std::convert::Infallible>(Event::default().data(serde_json::to_string(&serde_json::json!({
                 "error": {
                     "message": format!("Timeout: no response from Google API after {timeout}s"),

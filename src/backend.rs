@@ -412,7 +412,8 @@ impl Backend {
         headers.insert("Connect-Protocol-Version", HeaderValue::from_static("1"));
 
         // Connect protocol envelope: [flags:1][length:4][payload]
-        let json_bytes = serde_json::to_vec(&body).unwrap();
+        let json_bytes = serde_json::to_vec(&body)
+            .map_err(|e| format!("{rpc_method} JSON serialize error: {e}"))?;
         let mut envelope = Vec::with_capacity(5 + json_bytes.len());
         envelope.push(0x00);
         envelope.extend_from_slice(&(json_bytes.len() as u32).to_be_bytes());

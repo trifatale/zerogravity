@@ -37,6 +37,9 @@ use flate2::read::GzDecoder;
 use std::io::Read;
 use tracing::{debug, trace, warn};
 
+// Re-import the shared varint decoder under the name used throughout this module
+use crate::proto::wire::decode_varint as read_varint;
+
 /// A decoded protobuf field.
 #[derive(Debug, Clone)]
 pub enum ProtoValue {
@@ -260,26 +263,7 @@ fn looks_like_valid_message(fields: &[ProtoField], original_len: usize) -> bool 
     }
 }
 
-/// Read a varint from a byte slice. Returns (value, bytes_consumed).
-pub fn read_varint(data: &[u8]) -> Option<(u64, usize)> {
-    let mut result: u64 = 0;
-    let mut shift = 0;
 
-    for (i, &byte) in data.iter().enumerate() {
-        if i >= 10 {
-            return None; // Too many bytes for a varint
-        }
-
-        result |= ((byte & 0x7F) as u64) << shift;
-        shift += 7;
-
-        if byte & 0x80 == 0 {
-            return Some((result, i + 1));
-        }
-    }
-
-    None
-}
 
 /// Search a decoded protobuf message tree for usage-like structures.
 ///

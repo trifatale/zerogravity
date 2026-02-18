@@ -33,6 +33,7 @@ pub(crate) struct SearchRequest {
     pub timeout: u64,
     /// Conversation/session ID for context reuse.
     #[serde(default)]
+    #[allow(dead_code)]
     pub conversation: Option<String>,
     /// Max output tokens — keep low since we only want grounding metadata.
     #[serde(default = "default_search_max_tokens")]
@@ -111,19 +112,13 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         );
     }
 
-    // Enable Google Search grounding via GenerationParams
-    {
-        use crate::mitm::store::GenerationParams;
-        let gp = GenerationParams {
-            max_output_tokens: Some(body.max_output_tokens),
-            google_search: true,
-            ..Default::default()
-        };
-        state.mitm_store.set_generation_params(gp).await;
-    }
-
-    // Clear any stale tools — we only want googleSearch
-    state.mitm_store.clear_tools().await;
+    // Build generation params with Google Search grounding enabled
+    use crate::mitm::store::GenerationParams;
+    let gp = GenerationParams {
+        max_output_tokens: Some(body.max_output_tokens),
+        google_search: true,
+        ..Default::default()
+    };
 
     // Create a prompt that encourages the model to ground its response
     let search_prompt = format!(
@@ -131,49 +126,41 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         body.query
     );
 
-    // Session management
-    let session_id_str = body.conversation.clone();
-    let cascade_id = if let Some(ref sid) = session_id_str {
-        match state
-            .sessions
-            .get_or_create(Some(sid), || state.backend.create_cascade())
-            .await
-        {
-            Ok(sr) => sr.cascade_id,
-            Err(e) => {
-                return err_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to create session: {e}"),
-                    "server_error",
-                );
-            }
-        }
-    } else {
-        match state.backend.create_cascade().await {
-            Ok(id) => id,
-            Err(e) => {
-                return err_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed to create cascade: {e}"),
-                    "server_error",
-                );
-            }
+    // Always create a new cascade for every request
+    let cascade_id = match state.backend.create_cascade().await {
+        Ok(cid) => cid,
+        Err(e) => {
+            return err_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to create cascade: {e}"),
+                "server_error",
+            );
         }
     };
 
-    // Set active cascade for MITM correlation
-    state.mitm_store.set_active_cascade(&cascade_id).await;
-    // Store real search prompt for MITM injection — LS gets a dummy prompt
-    state.mitm_store.set_pending_user_text(search_prompt.clone()).await;
+    // Register per-request state — no tools, just generation params for search grounding
+    state.mitm_store.register_request(crate::mitm::store::RequestContext {
+        cascade_id: cascade_id.clone(),
+        pending_user_text: search_prompt.clone(),
+        event_channel: None,
+        generation_params: Some(gp),
+        pending_image: None,
+        tools: None,
+        tool_config: None,
+        pending_tool_results: Vec::new(),
+        tool_rounds: Vec::new(),
+        last_function_calls: Vec::new(),
+        call_id_to_name: std::collections::HashMap::new(),
+        created_at: std::time::Instant::now(),
+    }).await;
 
-    // Send the search message
+    // Send dot to LS — real search prompt injected by MITM proxy
     if let Err(e) = state
         .backend
-        .send_message(&cascade_id, ".", model.model_enum)
+        .send_message(&cascade_id, &format!(".<cid:{}>", cascade_id), model.model_enum)
         .await
     {
-        state.mitm_store.clear_active_cascade().await;
-        state.mitm_store.clear_generation_params().await;
+        state.mitm_store.remove_request(&cascade_id).await;
         return err_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to send search message: {e}"),
@@ -199,8 +186,7 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
     };
 
     // Clean up
-    state.mitm_store.clear_active_cascade().await;
-    state.mitm_store.clear_generation_params().await;
+    state.mitm_store.remove_request(&cascade_id).await;
     state.mitm_store.clear_response_async().await;
 
     // Build the search response

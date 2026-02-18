@@ -383,137 +383,13 @@ async fn handle_http_over_tls(
     // Reusable upstream connection — created lazily, reconnected if stale
     let mut upstream: Option<tokio_rustls::client::TlsStream<TcpStream>> = None;
 
-    /// Connect (or reconnect) to the real upstream via TLS.
-    ///
-    /// Bypasses /etc/hosts by resolving via direct DNS query (dig @8.8.8.8),
-    /// then falls back to cached IPs file, then to normal system resolution.
-    async fn connect_upstream(
-        domain: &str,
-        config: &Arc<rustls::ClientConfig>,
-    ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
-        let connector = tokio_rustls::TlsConnector::from(config.clone());
-
-        // Try to resolve the real IP, bypassing /etc/hosts
-        let addr = resolve_upstream(domain).await;
-        info!(domain, addr = %addr, "MITM: connecting upstream");
-
-        let tcp = match tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            TcpStream::connect(&addr),
-        )
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => return Err(format!("Connect to upstream {domain} ({addr}): {e}")),
-            Err(_) => return Err(format!("Connect to upstream {domain} ({addr}): timed out")),
-        };
-
-        let server_name = rustls::pki_types::ServerName::try_from(domain.to_string())
-            .map_err(|e| format!("Invalid server name: {e}"))?;
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            connector.connect(server_name, tcp),
-        )
-        .await
-        {
-            Ok(Ok(s)) => {
-                info!(domain, "MITM: upstream TLS connected ✓");
-                Ok(s)
-            }
-            Ok(Err(e)) => Err(format!("TLS connect to upstream {domain}: {e}")),
-            Err(_) => Err(format!("TLS connect to upstream {domain}: timed out")),
-        }
-    }
-
-    /// Resolve upstream IP bypassing /etc/hosts.
-    async fn resolve_upstream(domain: &str) -> String {
-        // 1. Try dig @8.8.8.8 (bypasses /etc/hosts)
-        if let Ok(output) = tokio::process::Command::new("dig")
-            .args(["+short", "@8.8.8.8", domain])
-            .output()
-            .await
-        {
-            let out = String::from_utf8_lossy(&output.stdout);
-            if let Some(ip) = out
-                .lines()
-                .find(|l| l.parse::<std::net::Ipv4Addr>().is_ok())
-            {
-                return format!("{ip}:443");
-            }
-        }
-
-        // 2. Try cached IPs file (written by dns-redirect.sh install)
-        if let Ok(contents) = tokio::fs::read_to_string("/tmp/antigravity-mitm-real-ips").await {
-            for line in contents.lines() {
-                if let Some((d, ip)) = line.split_once('=') {
-                    if d == domain {
-                        return format!("{ip}:443");
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback to normal resolution (may hit /etc/hosts)
-        format!("{domain}:443")
-    }
-
     // Keep-alive loop: handle multiple requests on this connection
     loop {
         // ── Read the HTTP request from the client ─────────────────────────
-        let mut request_buf = Vec::with_capacity(1024 * 64);
-
-        // 60s timeout on initial read (LS may open connection without sending immediately)
-        const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-        loop {
-            let read_result = if request_buf.is_empty() {
-                // First read — apply idle timeout
-                match tokio::time::timeout(IDLE_TIMEOUT, client.read(&mut tmp)).await {
-                    Ok(r) => r,
-                    Err(_) => {
-                        // Idle timeout — connection pool warmup, no data sent
-                        debug!(domain, "MITM: client idle timeout (60s), closing");
-                        return Ok(());
-                    }
-                }
-            } else {
-                // Subsequent reads — wait up to 30s for rest of request
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    client.read(&mut tmp),
-                )
-                .await
-                {
-                    Ok(r) => r,
-                    Err(_) => {
-                        warn!(domain, "MITM: partial request read timed out");
-                        return Err("Partial request read timed out".into());
-                    }
-                }
-            };
-
-            let n = match read_result {
-                Ok(0) => return Ok(()), // Client closed connection cleanly
-                Ok(n) => n,
-                Err(e) => {
-                    // Connection reset / broken pipe is normal for keep-alive end
-                    debug!(domain, error = %e, "MITM: client read finished");
-                    return Ok(());
-                }
-            };
-
-            request_buf.extend_from_slice(&tmp[..n]);
-
-            // Check if we have the full request (headers + body)
-            if has_complete_http_request(&request_buf) {
-                break;
-            }
-        }
-
-        if request_buf.is_empty() {
-            return Ok(());
-        }
+        let mut request_buf = match read_full_request(&mut client, &mut tmp, domain).await {
+            Some(buf) if !buf.is_empty() => buf,
+            _ => return Ok(()),
+        };
 
         // Parse the HTTP request to find headers and body
         let (headers_end, content_length, _is_streaming_request) =
@@ -554,33 +430,10 @@ async fn handle_http_over_tls(
                 "MITM: forwarding LLM request"
             );
 
-            // ── Atomic in-flight gate ─────────────────────────────────
-            // The LS opens multiple connections and sends parallel requests.
-            // When custom tools are active, only the FIRST request wins the
-            // atomic compare_exchange. All others get fake STOP responses.
-            let has_tools = store.get_tools().await.is_some();
-            if has_tools {
-                if !store.try_mark_request_in_flight() {
-                    info!("MITM: blocking LS request — another request already in-flight");
-                    let fake_response = "HTTP/1.1 200 OK\r\n\
-                         Content-Type: text/event-stream\r\n\
-                         Transfer-Encoding: chunked\r\n\
-                         \r\n";
-                    let fake_sse = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Request handled.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":0,\"candidatesTokenCount\":1,\"totalTokenCount\":1}}}\n\ndata: [DONE]\n\n";
-                    let chunked_body = super::modify::rechunk(fake_sse.as_bytes());
-                    let mut response = fake_response.as_bytes().to_vec();
-                    response.extend_from_slice(&chunked_body);
-                    if let Err(e) = client.write_all(&response).await {
-                        warn!(error = %e, "MITM: failed to write fake response");
-                    }
-                    let _ = client.flush().await;
-                    continue;
-                }
-                // Grab the channel sender — the API handler installed it before
-                // sending the LS message. If it's gone, we still proceed but
-                // fall back to legacy store writes.
-                event_tx = store.take_channel().await;
-            }
+            // ── Per-request context lookup ────────────────────────────
+            // Deferred until we know this is an agent request containing our
+            // dummy dot. This prevents LS internal requests (title generation,
+            // checkpoints) from stealing the RequestContext.
 
             // ── Request modification ─────────────────────────────────────
             // Dechunk body → check if agent request → modify → rechunk
@@ -594,33 +447,128 @@ async fn handle_http_over_tls(
                     || body_str.contains("\"requestType\": \"agent\"");
 
                 if is_agent {
-                    // Build ToolContext from store
-                    let tools = store.get_tools().await;
-                    let tool_config = store.get_tool_config().await;
-                    let pending_results = store.take_tool_results().await;
-                    let last_calls = store.get_last_function_calls().await;
-                    let generation_params = store.get_generation_params().await;
-                    let pending_image = store.take_pending_image().await;
-                    let tool_rounds = store.get_tool_rounds().await;
-                    let pending_user_text = store.take_pending_user_text().await;
+                    // Re-extract cascade_hint from the dechunked (JSON-parseable) body.
+                    // The chunked transfer encoding body at `request_buf[headers_end..]`
+                    // can't be JSON-parsed, but `raw_body` (dechunked) can.
+                    let precise_cascade = extract_cascade_hint(&raw_body);
+                    debug!(
+                        cascade = ?precise_cascade,
+                        "MITM: cascade from dechunked requestId"
+                    );
 
-                    let tool_ctx = if tools.is_some()
-                        || !pending_results.is_empty()
-                        || !tool_rounds.is_empty()
-                        || generation_params.is_some()
-                        || pending_image.is_some()
-                        || pending_user_text.is_some()
-                    {
-                        Some(super::modify::ToolContext {
-                            tools,
-                            tool_config,
-                            pending_results,
-                            last_calls,
-                            generation_params,
-                            pending_image,
-                            tool_rounds,
-                            pending_user_text,
+                    // Check if ANY user message contains our dummy dot prompt
+                    // within a <USER_REQUEST> wrapper.
+                    // Only then should we consume the pending RequestContext.
+                    // This prevents LS internal requests (title gen, etc.) from
+                    // consuming the context meant for the user's actual request.
+                    // NOTE: We check ALL user messages because the LS appends context
+                    // messages AFTER the dot prompt (conversation summaries, etc.).
+                    // We look for <USER_REQUEST> + dot specifically to avoid matching
+                    // old <cid:> markers in history (which are in model messages).
+                    let contains_our_dot = serde_json::from_slice::<serde_json::Value>(&raw_body)
+                        .ok()
+                        .and_then(|json| {
+                            let contents = json.pointer("/request/contents")?.as_array()?;
+                            for msg in contents.iter() {
+                                let is_user = msg.get("role")
+                                    .and_then(|r| r.as_str())
+                                    .map_or(true, |r| r == "user");
+                                if !is_user { continue; }
+                                if let Some(text) = msg.pointer("/parts/0/text").and_then(|v| v.as_str()) {
+                                    // Check for dot in <USER_REQUEST> wrapper
+                                    if text.contains("<USER_REQUEST>") {
+                                        if let (Some(s), Some(e)) = (text.find("<USER_REQUEST>"), text.find("</USER_REQUEST>")) {
+                                            let inner = &text[s + 14..e]; // 14 = len("<USER_REQUEST>")
+                                            let it = inner.trim();
+                                            if it == "." || it.starts_with(".<cid:") {
+                                                return Some(true);
+                                            }
+                                        }
+                                    }
+                                    // Check for bare dot (no wrapper)
+                                    let t = text.trim();
+                                    if t == "." || t == ".<cid:" || (t.starts_with(".<cid:") && t.ends_with(">")) {
+                                        return Some(true);
+                                    }
+                                }
+                            }
+                            Some(false)
                         })
+                        .unwrap_or(false);
+
+                    // Only take the RequestContext if this request has our dot
+                    let effective_cascade = precise_cascade.or(cascade_hint.clone());
+                    let mut request_ctx: Option<super::store::RequestContext> = if contains_our_dot {
+                        let ctx = if let Some(ref cid) = effective_cascade {
+                            store.take_request(cid).await
+                        } else {
+                            None
+                        };
+                        if ctx.is_some() {
+                            ctx
+                        } else if let Some(ref cid) = effective_cascade {
+                            // Check if this is a subsequent turn (turn 1+) of an
+                            // already-processed cascade. If so, DON'T fall through
+                            // to take_latest_request — that would steal an unrelated
+                            // cascade's context.
+                            if store.has_cascade_cache(cid).await {
+                                debug!(cascade = %cid, "MITM: subsequent turn — using cached context");
+                                None
+                            } else {
+                                // Unknown cascade, try latest fallback
+                                store.take_latest_request().await
+                            }
+                        } else {
+                            store.take_latest_request().await
+                        }
+                    } else {
+                        None
+                    };
+
+                    // Extract event channel from matched context
+                    if let Some(ref mut ctx) = request_ctx {
+                        event_tx = ctx.event_channel.take();
+                    }
+
+                    // Build ToolContext from RequestContext (turn 0) or cached
+                    // context (turn 1+). On turn 0, we also cache the context
+                    // for subsequent turns.
+                    let tool_ctx = if let Some(ctx) = request_ctx.take() {
+                        // Turn 0: cache context for subsequent turns
+                        if let Some(ref cid) = effective_cascade {
+                            store.cache_cascade(cid, super::store::CascadeCache {
+                                user_text: ctx.pending_user_text.clone(),
+                                tools: ctx.tools.clone(),
+                                tool_config: ctx.tool_config.clone(),
+                                generation_params: ctx.generation_params.clone(),
+                            }).await;
+                        }
+                        Some(super::modify::ToolContext {
+                            pending_user_text: ctx.pending_user_text,
+                            tools: ctx.tools,
+                            tool_config: ctx.tool_config,
+                            pending_results: ctx.pending_tool_results,
+                            last_calls: ctx.last_function_calls,
+                            generation_params: ctx.generation_params,
+                            pending_image: ctx.pending_image,
+                            tool_rounds: ctx.tool_rounds,
+                        })
+                    } else if let Some(ref cid) = effective_cascade {
+                        // Turn 1+: rebuild lite ToolContext from cache
+                        if let Some(cached) = store.get_cascade_cache(cid).await {
+                            Some(super::modify::ToolContext {
+                                pending_user_text: cached.user_text,
+                                tools: cached.tools,
+                                tool_config: cached.tool_config,
+                                pending_results: vec![],
+                                last_calls: vec![],
+                                generation_params: cached.generation_params,
+                                pending_image: None,
+                                tool_rounds: vec![],
+                            })
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     };
@@ -637,8 +585,6 @@ async fn handle_http_over_tls(
                         let mut new_buf = updated_headers.into_bytes();
                         new_buf.extend_from_slice(&new_chunked);
                         request_buf = new_buf;
-
-                        // In-flight already marked atomically above
                     }
                 }
             }
@@ -677,6 +623,7 @@ async fn handle_http_over_tls(
         // ALWAYS forward data to client immediately (no buffering).
         // Buffer body on the side for usage parsing.
         let mut streaming_acc = StreamingAccumulator::new();
+        let mut response_rewriter: Option<super::modify::ResponseRewriter> = None;
         let mut is_streaming_response = false;
         let mut headers_parsed = false;
         let mut upstream_ok = true;
@@ -737,6 +684,10 @@ async fn handle_http_over_tls(
                                 content_type = v.to_string();
                                 if v.contains("text/event-stream") {
                                     is_streaming_response = true;
+                                    // Lazily initialize the response rewriter for SSE streams
+                                    if modify_requests {
+                                        response_rewriter = Some(super::modify::ResponseRewriter::new());
+                                    }
                                 }
                             }
                         }
@@ -802,11 +753,11 @@ async fn handle_http_over_tls(
                             message,
                             error_status,
                         };
-                        // Send through channel if available, otherwise store for legacy consumers
+                        // Send through channel if available
                         if let Some(ref tx) = event_tx {
                             let _ = tx.send(super::store::MitmEvent::UpstreamError(upstream_err)).await;
                         } else {
-                            store.set_upstream_error(upstream_err).await;
+                            warn!("MITM: upstream error but no channel to forward it");
                         }
                     }
 
@@ -817,76 +768,20 @@ async fn handle_http_over_tls(
                     if is_streaming_response && hdr_end < header_buf.len() {
                         let body = String::from_utf8_lossy(&header_buf[hdr_end..]);
                         parse_streaming_chunk(&body, &mut streaming_acc);
-
-                        // Send events through channel if available, otherwise use legacy store
-                        if let Some(ref tx) = event_tx {
-                            // Function calls → channel event
-                            if !streaming_acc.function_calls.is_empty() {
-                                let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
-                                store.set_last_function_calls(calls.clone()).await;
-                                store.record_function_call(cascade_hint.as_deref(), calls[0].clone()).await;
-                                info!("MITM: sending {} function call(s) via channel (initial body)", calls.len());
-                                let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
-                            }
-                            // Thinking delta → channel event
-                            if !streaming_acc.thinking_text.is_empty() {
-                                let _ = tx.send(super::store::MitmEvent::ThinkingDelta(
-                                    streaming_acc.thinking_text.clone(),
-                                )).await;
-                            }
-                            // Text delta → channel event
-                            if !streaming_acc.response_text.is_empty() {
-                                let _ = tx.send(super::store::MitmEvent::TextDelta(
-                                    streaming_acc.response_text.clone(),
-                                )).await;
-                            }
-                            // Grounding → channel event
-                            if let Some(ref gm) = streaming_acc.grounding_metadata {
-                                store.set_grounding(gm.clone()).await;
-                                let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
-                            }
-                            // Response complete → channel event
-                            if streaming_acc.is_complete {
-                                info!(
-                                    response_text_len = streaming_acc.response_text.len(),
-                                    thinking_text_len = streaming_acc.thinking_text.len(),
-                                    "MITM: response complete (initial body) — sending via channel"
-                                );
-                                let _ = tx.send(super::store::MitmEvent::ResponseComplete).await;
-                                streaming_acc.is_complete = false; // prevent duplicate sends
-                            }
-                        } else {
-                            // Legacy path: store writes for non-channel consumers (search, etc.)
-                            if !streaming_acc.function_calls.is_empty() {
-                                let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
-                                for fc in &calls {
-                                    store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
-                                }
-                                store.set_last_function_calls(calls.clone()).await;
-                                info!("MITM: stored {} function call(s) from initial body", calls.len());
-                            }
-                            if !streaming_acc.response_text.is_empty() {
-                                store.set_response_text(&streaming_acc.response_text).await;
-                            }
-                            if let Some(ref gm) = streaming_acc.grounding_metadata {
-                                store.set_grounding(gm.clone()).await;
-                            }
-                        }
+                        dispatch_stream_events(&mut streaming_acc, &event_tx, &store, cascade_hint.as_deref()).await;
                     }
 
                     // Forward to client — rewrite function calls if custom tools are injected
-                    let forward_buf = if modify_requests {
-                        if let Some(modified) = super::modify::modify_response_chunk(&header_buf) {
-                            modified
-                        } else {
-                            header_buf.clone()
-                        }
+                    let forward_buf = if let Some(ref mut rewriter) = response_rewriter {
+                        rewriter.feed(&header_buf)
                     } else {
                         header_buf.clone()
                     };
-                    if let Err(e) = client.write_all(&forward_buf).await {
-                        warn!(error = %e, "MITM: write to client failed");
-                        break;
+                    if !forward_buf.is_empty() {
+                        if let Err(e) = client.write_all(&forward_buf).await {
+                            warn!(error = %e, "MITM: write to client failed");
+                            break;
+                        }
                     }
 
                     if let Some(cl) = response_content_length {
@@ -908,79 +803,23 @@ async fn handle_http_over_tls(
             if is_streaming_response {
                 let s = String::from_utf8_lossy(chunk);
                 parse_streaming_chunk(&s, &mut streaming_acc);
-
-                // Send events through channel if available, otherwise use legacy store
-                if let Some(ref tx) = event_tx {
-                    // Function calls → channel event
-                    if !streaming_acc.function_calls.is_empty() {
-                        let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
-                        store.set_last_function_calls(calls.clone()).await;
-                        store.record_function_call(cascade_hint.as_deref(), calls[0].clone()).await;
-                        info!("MITM: sending {} function call(s) via channel (body chunk)", calls.len());
-                        let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
-                    }
-                    // Thinking delta → channel event (send accumulated, handler tracks last len)
-                    if !streaming_acc.thinking_text.is_empty() {
-                        let _ = tx.send(super::store::MitmEvent::ThinkingDelta(
-                            streaming_acc.thinking_text.clone(),
-                        )).await;
-                    }
-                    // Text delta → channel event (send accumulated, handler tracks last len)
-                    if !streaming_acc.response_text.is_empty() {
-                        let _ = tx.send(super::store::MitmEvent::TextDelta(
-                            streaming_acc.response_text.clone(),
-                        )).await;
-                    }
-                    // Grounding → channel event
-                    if let Some(ref gm) = streaming_acc.grounding_metadata {
-                        store.set_grounding(gm.clone()).await;
-                        let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
-                    }
-                    // Response complete → channel event
-                    if streaming_acc.is_complete {
-                        info!(
-                            response_text_len = streaming_acc.response_text.len(),
-                            thinking_text_len = streaming_acc.thinking_text.len(),
-                            function_calls = streaming_acc.function_calls.len(),
-                            "MITM: response complete — sending via channel"
-                        );
-                        let _ = tx.send(super::store::MitmEvent::ResponseComplete).await;
-                        streaming_acc.is_complete = false; // prevent duplicate sends
-                    }
-                } else {
-                    // Legacy path: store writes for non-channel consumers
-                    if !streaming_acc.function_calls.is_empty() {
-                        let calls: Vec<_> = streaming_acc.function_calls.drain(..).collect();
-                        for fc in &calls {
-                            store.record_function_call(cascade_hint.as_deref(), fc.clone()).await;
-                        }
-                        store.set_last_function_calls(calls.clone()).await;
-                        info!("MITM: stored {} function call(s) from body chunk", calls.len());
-                    }
-                    if !streaming_acc.response_text.is_empty() {
-                        store.set_response_text(&streaming_acc.response_text).await;
-                    }
-                    if let Some(ref gm) = streaming_acc.grounding_metadata {
-                        store.set_grounding(gm.clone()).await;
-                    }
-                }
+                dispatch_stream_events(&mut streaming_acc, &event_tx, &store, cascade_hint.as_deref()).await;
             }
 
             // Forward chunk to client (LS) — rewrite function calls if custom tools
-            let forward_chunk = if modify_requests {
-                if let Some(modified) = super::modify::modify_response_chunk(chunk) {
-                    modified
-                } else {
-                    chunk.to_vec()
-                }
+            let forward_chunk = if let Some(ref mut rewriter) = response_rewriter {
+                rewriter.feed(chunk)
             } else {
                 chunk.to_vec()
             };
-            if let Err(e) = client.write_all(&forward_chunk).await {
-                warn!(error = %e, "MITM: write to client failed");
-                break;
+            if !forward_chunk.is_empty() {
+                if let Err(e) = client.write_all(&forward_chunk).await {
+                    warn!(error = %e, "MITM: write to client failed");
+                    break;
+                }
             }
             response_body_buf.extend_from_slice(chunk);
+
 
             if let Some(cl) = response_content_length {
                 if response_body_buf.len() >= cl {
@@ -990,6 +829,13 @@ async fn handle_http_over_tls(
             if is_chunked && has_chunked_terminator(&response_body_buf) {
                 debug!(domain, "MITM: chunked response complete");
                 break;
+            }
+        }
+        // Flush any remaining buffered response data through the rewriter
+        if let Some(ref mut rewriter) = response_rewriter {
+            let remaining = rewriter.flush();
+            if !remaining.is_empty() {
+                let _ = client.write_all(&remaining).await;
             }
         }
 
@@ -1021,6 +867,176 @@ async fn handle_http_over_tls(
             upstream = None;
         }
     } // end keep-alive loop
+}
+
+/// Read a complete HTTP request from the client with idle/partial timeouts.
+///
+/// Returns `Some(buf)` on success, `None` if the client closed cleanly or timed out.
+async fn read_full_request(
+    client: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    tmp: &mut [u8],
+    domain: &str,
+) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(1024 * 64);
+    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    loop {
+        let read_result = if buf.is_empty() {
+            match tokio::time::timeout(IDLE_TIMEOUT, client.read(tmp)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    debug!(domain, "MITM: client idle timeout (60s), closing");
+                    return None;
+                }
+            }
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), client.read(tmp)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    warn!(domain, "MITM: partial request read timed out");
+                    return None;
+                }
+            }
+        };
+
+        let n = match read_result {
+            Ok(0) => return None,
+            Ok(n) => n,
+            Err(e) => {
+                debug!(domain, error = %e, "MITM: client read finished");
+                return None;
+            }
+        };
+
+        buf.extend_from_slice(&tmp[..n]);
+        if has_complete_http_request(&buf) {
+            break;
+        }
+    }
+    Some(buf)
+}
+
+/// Connect (or reconnect) to the real upstream via TLS.
+///
+/// Bypasses /etc/hosts by resolving via direct DNS query (dig @8.8.8.8),
+/// then falls back to cached IPs file, then to normal system resolution.
+async fn connect_upstream(
+    domain: &str,
+    config: &Arc<rustls::ClientConfig>,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    let connector = tokio_rustls::TlsConnector::from(config.clone());
+    let addr = resolve_upstream(domain).await;
+    info!(domain, addr = %addr, "MITM: connecting upstream");
+
+    let tcp = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        TcpStream::connect(&addr),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return Err(format!("Connect to upstream {domain} ({addr}): {e}")),
+        Err(_) => return Err(format!("Connect to upstream {domain} ({addr}): timed out")),
+    };
+
+    let server_name = rustls::pki_types::ServerName::try_from(domain.to_string())
+        .map_err(|e| format!("Invalid server name: {e}"))?;
+
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        connector.connect(server_name, tcp),
+    )
+    .await
+    {
+        Ok(Ok(s)) => {
+            info!(domain, "MITM: upstream TLS connected ✓");
+            Ok(s)
+        }
+        Ok(Err(e)) => Err(format!("TLS connect to upstream {domain}: {e}")),
+        Err(_) => Err(format!("TLS connect to upstream {domain}: timed out")),
+    }
+}
+
+/// Resolve upstream IP bypassing /etc/hosts.
+async fn resolve_upstream(domain: &str) -> String {
+    // 1. Try dig @8.8.8.8 (bypasses /etc/hosts)
+    if let Ok(output) = tokio::process::Command::new("dig")
+        .args(["+short", "@8.8.8.8", domain])
+        .output()
+        .await
+    {
+        let out = String::from_utf8_lossy(&output.stdout);
+        if let Some(ip) = out.lines().find(|l| l.parse::<std::net::Ipv4Addr>().is_ok()) {
+            return format!("{ip}:443");
+        }
+    }
+
+    // 2. Try cached IPs file
+    if let Ok(contents) = tokio::fs::read_to_string("/tmp/antigravity-mitm-real-ips").await {
+        for line in contents.lines() {
+            if let Some((d, ip)) = line.split_once('=') {
+                if d == domain {
+                    return format!("{ip}:443");
+                }
+            }
+        }
+    }
+
+    // 3. Fallback to normal resolution
+    format!("{domain}:443")
+}
+
+/// Dispatch parsed streaming events to the channel or legacy store.
+///
+/// Deduplicates the event dispatch logic used both for initial body parsing
+/// and subsequent body chunk processing.
+async fn dispatch_stream_events(
+    acc: &mut StreamingAccumulator,
+    event_tx: &Option<tokio::sync::mpsc::Sender<super::store::MitmEvent>>,
+    store: &MitmStore,
+    cascade_hint: Option<&str>,
+) {
+    if let Some(ref tx) = event_tx {
+        if !acc.function_calls.is_empty() {
+            let calls: Vec<_> = acc.function_calls.drain(..).collect();
+            store.record_function_call(cascade_hint, calls[0].clone()).await;
+            info!("MITM: sending {} function call(s) via channel", calls.len());
+            let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
+        }
+        if !acc.thinking_text.is_empty() {
+            let _ = tx.send(super::store::MitmEvent::ThinkingDelta(acc.thinking_text.clone())).await;
+        }
+        if !acc.response_text.is_empty() {
+            let _ = tx.send(super::store::MitmEvent::TextDelta(acc.response_text.clone())).await;
+        }
+        if let Some(ref gm) = acc.grounding_metadata {
+            store.set_grounding(gm.clone()).await;
+            let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
+        }
+        if acc.is_complete {
+            info!(
+                response_text_len = acc.response_text.len(),
+                thinking_text_len = acc.thinking_text.len(),
+                "MITM: response complete — sending via channel"
+            );
+            let _ = tx.send(super::store::MitmEvent::ResponseComplete).await;
+            acc.is_complete = false;
+        }
+    } else {
+        if !acc.function_calls.is_empty() {
+            let calls: Vec<_> = acc.function_calls.drain(..).collect();
+            for fc in &calls {
+                store.record_function_call(cascade_hint, fc.clone()).await;
+            }
+            info!("MITM: stored {} function call(s)", calls.len());
+        }
+        if !acc.response_text.is_empty() {
+            store.set_response_text(&acc.response_text).await;
+        }
+        if let Some(ref gm) = acc.grounding_metadata {
+            store.set_grounding(gm.clone()).await;
+        }
+    }
 }
 
 /// Handle a passthrough connection: transparent TCP tunnel to upstream.

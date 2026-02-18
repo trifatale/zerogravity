@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::RwLock;
 
-const DEFAULT_SESSION: &str = "__default__";
 const SESSION_TTL_SECS: u64 = 3600 * 4; // 4 hours
 
 #[derive(Clone)]
@@ -23,10 +22,7 @@ pub struct SessionManager {
     sessions: RwLock<HashMap<String, Session>>,
 }
 
-/// Result of session resolution.
-pub struct SessionResult {
-    pub cascade_id: String,
-}
+
 
 impl SessionManager {
     pub fn new() -> Self {
@@ -35,82 +31,7 @@ impl SessionManager {
         }
     }
 
-    /// Get existing cascade for session, or create a new one.
-    ///
-    /// - `session_id = None` → use default session
-    /// - `session_id = Some("new")` → always create fresh cascade
-    /// - `session_id = Some("my-task")` → reuse cascade for that task
-    ///
-    /// Uses double-check locking to avoid TOCTOU races: after creating a cascade,
-    /// re-acquires the lock and checks if another request raced us.
-    pub async fn get_or_create<F, Fut>(
-        &self,
-        session_id: Option<&str>,
-        create_fn: F,
-    ) -> Result<SessionResult, String>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<String, String>>,
-    {
-        // "new" always creates a fresh cascade
-        if session_id == Some("new") {
-            let cascade_id = create_fn().await?;
-            let new_sid = format!("s-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-            let mut sessions = self.sessions.write().await;
-            sessions.insert(
-                new_sid.clone(),
-                Session {
-                    cascade_id: cascade_id.clone(),
-                    created: Instant::now(),
-                    last_used: Instant::now(),
-                    msg_count: 0,
-                },
-            );
-            return Ok(SessionResult { cascade_id });
-        }
 
-        let sid = session_id.unwrap_or(DEFAULT_SESSION).to_string();
-
-        // Check existing — only need write lock for cleanup + mutation
-        {
-            let mut sessions = self.sessions.write().await;
-            cleanup_expired(&mut sessions);
-            if let Some(sess) = sessions.get_mut(&sid) {
-                sess.last_used = Instant::now();
-                sess.msg_count += 1;
-                return Ok(SessionResult {
-                    cascade_id: sess.cascade_id.clone(),
-                });
-            }
-        }
-        // Lock released before async create_fn
-
-        // Create new cascade (this may take a while — lock is NOT held)
-        let cascade_id = create_fn().await?;
-
-        // Double-check: another request may have raced us and created the same session
-        {
-            let mut sessions = self.sessions.write().await;
-            if let Some(existing) = sessions.get_mut(&sid) {
-                // Another request won the race — use their cascade, discard ours
-                existing.last_used = Instant::now();
-                existing.msg_count += 1;
-                return Ok(SessionResult {
-                    cascade_id: existing.cascade_id.clone(),
-                });
-            }
-            sessions.insert(
-                sid.clone(),
-                Session {
-                    cascade_id: cascade_id.clone(),
-                    created: Instant::now(),
-                    last_used: Instant::now(),
-                    msg_count: 1,
-                },
-            );
-        }
-        Ok(SessionResult { cascade_id })
-    }
 
     /// List all active sessions.
     pub async fn list_sessions(&self) -> serde_json::Value {

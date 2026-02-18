@@ -5,6 +5,7 @@ mod gemini;
 mod models;
 mod polling;
 mod responses;
+mod search;
 
 mod types;
 mod util;
@@ -48,6 +49,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(gemini::handle_gemini_v1beta),
         )
         .route("/v1/models", get(handle_models))
+        .route("/v1/search", get(search::handle_search_get))
+        .route("/v1/search", post(search::handle_search_post))
         .route("/v1/sessions", get(handle_list_sessions))
         .route("/v1/sessions/{id}", delete(handle_delete_session))
         .route("/v1/token", post(handle_set_token))
