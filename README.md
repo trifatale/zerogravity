@@ -20,9 +20,9 @@
 
 ---
 
-## Skip Reading This — It's the Age of Agents
+## Skip Reading This — It's the Age of AI
 
-**Just paste this into Claude Code / Cursor / AmpCode / Cline / any agent and let it explain + set you up:**
+**Just paste this into any LLM or agent and let it explain + set you up:**
 
 ```
 Read this README and explain to me what ZeroGravity actually does, why it's
