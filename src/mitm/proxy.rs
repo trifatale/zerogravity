@@ -436,143 +436,111 @@ async fn handle_http_over_tls(
             // checkpoints) from stealing the RequestContext.
 
             // ── Request modification ─────────────────────────────────────
-            // Dechunk body → check if agent request → modify → rechunk
+            // Dechunk body → check for our <cid:UUID> nonce → modify → rechunk
+            //
+            // Detection is deterministic: if the raw body bytes contain our
+            // <cid:CASCADE_ID> nonce tag AND we have a pending RequestContext
+            // for that cascade, it's our request. No JSON parsing needed.
             if modify_requests && body_len > 0 {
                 let body_slice = &request_buf[headers_end..];
                 let raw_body = super::modify::dechunk(body_slice);
 
-                // Only modify "agent" requests, not "checkpoint" (LS internal)
-                let body_str = String::from_utf8_lossy(&raw_body);
-                let is_agent = body_str.contains("\"requestType\":\"agent\"")
-                    || body_str.contains("\"requestType\": \"agent\"");
+                // Fast nonce detection: search raw bytes for <cid:UUID> tag.
+                // This is the sole signal — no requestType check, no
+                // USER_REQUEST wrapper scanning, no JSON parsing for detection.
+                let nonce_cascade = extract_cascade_hint(&raw_body);
+                let effective_cascade = nonce_cascade.or(cascade_hint.clone());
 
-                if is_agent {
-                    // Re-extract cascade_hint from the dechunked (JSON-parseable) body.
-                    // The chunked transfer encoding body at `request_buf[headers_end..]`
-                    // can't be JSON-parsed, but `raw_body` (dechunked) can.
-                    let precise_cascade = extract_cascade_hint(&raw_body);
+                // Only take RequestContext if we found our nonce tag
+                let has_nonce = effective_cascade.is_some() && {
+                    let body_str = String::from_utf8_lossy(&raw_body);
+                    // The nonce is `<cid:UUID>` — check raw bytes
+                    if let Some(ref cid) = effective_cascade {
+                        body_str.contains(&format!("<cid:{}>", cid))
+                    } else {
+                        false
+                    }
+                };
+
+                let mut request_ctx: Option<super::store::RequestContext> = if has_nonce {
                     debug!(
-                        cascade = ?precise_cascade,
-                        "MITM: cascade from dechunked requestId"
+                        cascade = ?effective_cascade,
+                        "MITM: nonce matched — taking RequestContext"
                     );
-
-                    // Check if ANY user message contains our dummy dot prompt
-                    // within a <USER_REQUEST> wrapper.
-                    // Only then should we consume the pending RequestContext.
-                    // This prevents LS internal requests (title gen, etc.) from
-                    // consuming the context meant for the user's actual request.
-                    // NOTE: We check ALL user messages because the LS appends context
-                    // messages AFTER the dot prompt (conversation summaries, etc.).
-                    // We look for <USER_REQUEST> + dot specifically to avoid matching
-                    // old <cid:> markers in history (which are in model messages).
-                    let contains_our_dot = serde_json::from_slice::<serde_json::Value>(&raw_body)
-                        .ok()
-                        .and_then(|json| {
-                            let contents = json.pointer("/request/contents")?.as_array()?;
-                            for msg in contents.iter() {
-                                let is_user = msg.get("role")
-                                    .and_then(|r| r.as_str())
-                                    .map_or(true, |r| r == "user");
-                                if !is_user { continue; }
-                                if let Some(text) = msg.pointer("/parts/0/text").and_then(|v| v.as_str()) {
-                                    // Check for dot in <USER_REQUEST> wrapper
-                                    if text.contains("<USER_REQUEST>") {
-                                        if let (Some(s), Some(e)) = (text.find("<USER_REQUEST>"), text.find("</USER_REQUEST>")) {
-                                            let inner = &text[s + 14..e]; // 14 = len("<USER_REQUEST>")
-                                            let it = inner.trim();
-                                            if it == "." || it.starts_with(".<cid:") {
-                                                return Some(true);
-                                            }
-                                        }
-                                    }
-                                    // Check for bare dot (no wrapper)
-                                    let t = text.trim();
-                                    if t == "." || t == ".<cid:" || (t.starts_with(".<cid:") && t.ends_with(">")) {
-                                        return Some(true);
-                                    }
-                                }
-                            }
-                            Some(false)
-                        })
-                        .unwrap_or(false);
-
-                    // Only take the RequestContext if this request has our dot
-                    let effective_cascade = precise_cascade.or(cascade_hint.clone());
-                    let mut request_ctx: Option<super::store::RequestContext> = if contains_our_dot {
-                        let ctx = if let Some(ref cid) = effective_cascade {
-                            store.take_request(cid).await
-                        } else {
+                    let ctx = if let Some(ref cid) = effective_cascade {
+                        store.take_request(cid).await
+                    } else {
+                        None
+                    };
+                    if ctx.is_some() {
+                        ctx
+                    } else if let Some(ref cid) = effective_cascade {
+                        // Subsequent turn of an already-processed cascade
+                        if store.has_cascade_cache(cid).await {
+                            debug!(cascade = %cid, "MITM: subsequent turn — using cached context");
                             None
-                        };
-                        if ctx.is_some() {
-                            ctx
-                        } else if let Some(ref cid) = effective_cascade {
-                            // Check if this is a subsequent turn (turn 1+) of an
-                            // already-processed cascade. If so, DON'T fall through
-                            // to take_latest_request — that would steal an unrelated
-                            // cascade's context.
-                            if store.has_cascade_cache(cid).await {
-                                debug!(cascade = %cid, "MITM: subsequent turn — using cached context");
-                                None
-                            } else {
-                                // Unknown cascade, try latest fallback
-                                store.take_latest_request().await
-                            }
                         } else {
+                            // Unknown cascade with our nonce, try latest fallback
                             store.take_latest_request().await
                         }
                     } else {
-                        None
-                    };
-
-                    // Extract event channel from matched context
-                    if let Some(ref mut ctx) = request_ctx {
-                        event_tx = ctx.event_channel.take();
+                        store.take_latest_request().await
                     }
+                } else {
+                    // No nonce → LS internal request (title gen, checkpoint, etc.)
+                    // Don't touch it.
+                    None
+                };
 
-                    // Build ToolContext from RequestContext (turn 0) or cached
-                    // context (turn 1+). On turn 0, we also cache the context
-                    // for subsequent turns.
-                    let tool_ctx = if let Some(ctx) = request_ctx.take() {
-                        // Turn 0: cache context for subsequent turns
-                        if let Some(ref cid) = effective_cascade {
-                            store.cache_cascade(cid, super::store::CascadeCache {
-                                user_text: ctx.pending_user_text.clone(),
-                                tools: ctx.tools.clone(),
-                                tool_config: ctx.tool_config.clone(),
-                                generation_params: ctx.generation_params.clone(),
-                            }).await;
-                        }
+                // Extract event channel from matched context
+                if let Some(ref ctx) = request_ctx {
+                    event_tx = Some(ctx.event_channel.clone());
+                }
+
+                // Build ToolContext from RequestContext (turn 0) or cached
+                // context (turn 1+). On turn 0, we also cache the context
+                // for subsequent turns.
+                let tool_ctx = if let Some(ctx) = request_ctx.take() {
+                    // Turn 0: cache context for subsequent turns
+                    if let Some(ref cid) = effective_cascade {
+                        store.cache_cascade(cid, super::store::CascadeCache {
+                            user_text: ctx.pending_user_text.clone(),
+                            tools: ctx.tools.clone(),
+                            tool_config: ctx.tool_config.clone(),
+                            generation_params: ctx.generation_params.clone(),
+                        }).await;
+                    }
+                    Some(super::modify::ToolContext {
+                        pending_user_text: ctx.pending_user_text,
+                        tools: ctx.tools,
+                        tool_config: ctx.tool_config,
+                        pending_results: ctx.pending_tool_results,
+                        last_calls: ctx.last_function_calls,
+                        generation_params: ctx.generation_params,
+                        pending_image: ctx.pending_image,
+                        tool_rounds: ctx.tool_rounds,
+                    })
+                } else if let Some(ref cid) = effective_cascade {
+                    // Turn 1+: rebuild lite ToolContext from cache
+                    if let Some(cached) = store.get_cascade_cache(cid).await {
                         Some(super::modify::ToolContext {
-                            pending_user_text: ctx.pending_user_text,
-                            tools: ctx.tools,
-                            tool_config: ctx.tool_config,
-                            pending_results: ctx.pending_tool_results,
-                            last_calls: ctx.last_function_calls,
-                            generation_params: ctx.generation_params,
-                            pending_image: ctx.pending_image,
-                            tool_rounds: ctx.tool_rounds,
+                            pending_user_text: cached.user_text,
+                            tools: cached.tools,
+                            tool_config: cached.tool_config,
+                            pending_results: vec![],
+                            last_calls: vec![],
+                            generation_params: cached.generation_params,
+                            pending_image: None,
+                            tool_rounds: vec![],
                         })
-                    } else if let Some(ref cid) = effective_cascade {
-                        // Turn 1+: rebuild lite ToolContext from cache
-                        if let Some(cached) = store.get_cascade_cache(cid).await {
-                            Some(super::modify::ToolContext {
-                                pending_user_text: cached.user_text,
-                                tools: cached.tools,
-                                tool_config: cached.tool_config,
-                                pending_results: vec![],
-                                last_calls: vec![],
-                                generation_params: cached.generation_params,
-                                pending_image: None,
-                                tool_rounds: vec![],
-                            })
-                        } else {
-                            None
-                        }
                     } else {
                         None
-                    };
+                    }
+                } else {
+                    None
+                };
 
+                if tool_ctx.is_some() || has_nonce {
                     if let Some(modified_body) =
                         super::modify::modify_request(&raw_body, tool_ctx.as_ref())
                     {
@@ -1014,6 +982,29 @@ async fn dispatch_stream_events(
             let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
         }
         if acc.is_complete {
+            // Send usage BEFORE ResponseComplete so handlers have it when processing completion
+            if acc.output_tokens > 0 || acc.input_tokens > 0 {
+                let usage_snapshot = super::store::ApiUsage {
+                    input_tokens: acc.input_tokens,
+                    output_tokens: acc.output_tokens,
+                    cache_creation_input_tokens: acc.cache_creation_input_tokens,
+                    cache_read_input_tokens: acc.cache_read_input_tokens,
+                    thinking_output_tokens: acc.thinking_tokens,
+                    thinking_text: None,
+                    response_text: None,
+                    response_output_tokens: 0,
+                    model: acc.model.clone(),
+                    stop_reason: acc.stop_reason.clone(),
+                    api_provider: acc.api_provider.clone().unwrap_or_else(|| "unknown".to_string()).into(),
+                    grpc_method: None,
+                    captured_at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                    thinking_signature: acc.thinking_signature.clone(),
+                };
+                let _ = tx.send(super::store::MitmEvent::Usage(usage_snapshot)).await;
+            }
             info!(
                 response_text_len = acc.response_text.len(),
                 thinking_text_len = acc.thinking_text.len(),

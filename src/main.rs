@@ -12,6 +12,7 @@ mod proto;
 mod quota;
 mod session;
 mod standalone;
+mod trace;
 mod warmup;
 
 use api::AppState;
@@ -62,6 +63,10 @@ struct Cli {
     /// Classic mode — requires a running Antigravity app. Alias for --no-headless.
     #[arg(long, conflicts_with = "headless")]
     classic: bool,
+
+    /// Disable per-call debug traces (on by default, writes JSON to ~/.config/antigravity-proxy/traces/)
+    #[arg(long)]
+    no_trace: bool,
 }
 
 #[tokio::main]
@@ -272,11 +277,21 @@ async fn main() {
     quota_store.clone().start_polling(Arc::clone(&backend));
     info!("Quota monitor started (polling every 60s)");
 
+    // ── Step 4c: Debug trace collector ────────────────────────────────────────
+    let trace_enabled = !cli.no_trace;
+    let trace_collector = trace::TraceCollector::new(trace_enabled);
+    if trace_enabled {
+        trace_collector.cleanup_old_traces(7);
+        info!("Debug tracing enabled → ~/.config/antigravity-proxy/traces/");
+    }
+
     let state = Arc::new(AppState {
         backend,
         sessions: SessionManager::new(),
         mitm_store,
         quota_store,
+        mitm_enabled: mitm_handle.is_some(),
+        trace: trace_collector,
     });
 
     // Periodic backend refresh — keeps LS connection details fresh

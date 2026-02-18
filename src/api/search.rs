@@ -138,12 +138,29 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         }
     };
 
-    // Register per-request state — no tools, just generation params for search grounding
+    // Start debug trace
+    let trace = state.trace.start(&cascade_id, "POST /v1/search", model.name, false);
+    if let Some(ref t) = trace {
+        t.set_client_request(crate::trace::ClientRequestSummary {
+            message_count: 1,
+            tool_count: 0,
+            tool_round_count: 0,
+            user_text_len: body.query.len(),
+            user_text_preview: body.query.chars().take(200).collect(),
+            system_prompt: false,
+            has_image: false,
+        }).await;
+        t.start_turn().await;
+    }
+
+    let mitm_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mitm_gate_clone = mitm_gate.clone();
+    let (mitm_tx, mut mitm_rx) = tokio::sync::mpsc::channel(64);
     state.mitm_store.register_request(crate::mitm::store::RequestContext {
         cascade_id: cascade_id.clone(),
         pending_user_text: search_prompt.clone(),
-        event_channel: None,
-        generation_params: Some(gp),
+        event_channel: mitm_tx,
+        generation_params: Some(gp.clone()),
         pending_image: None,
         tools: None,
         tool_config: None,
@@ -152,6 +169,9 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         last_function_calls: Vec::new(),
         call_id_to_name: std::collections::HashMap::new(),
         created_at: std::time::Instant::now(),
+        gate: mitm_gate_clone,
+        trace_handle: trace.clone(),
+        trace_turn: 0,
     }).await;
 
     // Send dot to LS — real search prompt injected by MITM proxy
@@ -168,32 +188,176 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         );
     }
 
-    // Poll for response
+    // ── Strict timeout cascade ───────────────────────────────────────────────
+    // 5s gate → MITM didn't match → 502
+    let gate_matched = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        mitm_gate.notified(),
+    ).await;
+
+    if gate_matched.is_err() {
+        if state.mitm_enabled {
+            state.mitm_store.remove_request(&cascade_id).await;
+            return err_response(
+                StatusCode::BAD_GATEWAY,
+                "MITM proxy did not match request within 5s".to_string(),
+                "mitm_timeout",
+            );
+        }
+        // --no-mitm fallback: use polling
+        tracing::warn!(cascade = %cascade_id, "MITM gate timeout (--no-mitm mode, falling back to polling)");
+    }
+
+    // ── Channel-based response path (primary) ────────────────────────────────
+    if state.mitm_enabled {
+        let timeout = body.timeout;
+        let mut response_text = String::new();
+        let mut last_usage: Option<crate::mitm::store::ApiUsage> = None;
+        let mut retries = 0u32;
+        const MAX_RETRIES: u32 = 3;
+
+        while let Some(event) = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout),
+            mitm_rx.recv(),
+        ).await.ok().flatten() {
+            use crate::mitm::store::MitmEvent;
+            match event {
+                MitmEvent::TextDelta(t) => { response_text.push_str(&t); }
+                MitmEvent::ThinkingDelta(_) => {} // search doesn't use thinking
+                MitmEvent::Usage(u) => { last_usage = Some(u); }
+                MitmEvent::Grounding(_) => {} // stored by proxy directly
+                MitmEvent::FunctionCall(_) => {} // not expected for search
+                MitmEvent::ResponseComplete => {
+                    // Check if we got actual content — if not, this was a
+                    // thinking-only intermediate response. The LS will make
+                    // a follow-up request; re-register context and keep waiting.
+                    let grounding_peek = state.mitm_store.peek_grounding().await;
+                    if response_text.is_empty() && grounding_peek.is_none() {
+                        retries += 1;
+                        if retries >= MAX_RETRIES {
+                            tracing::warn!(cascade = %cascade_id, retries, "Search: max retries reached with no content — giving up");
+                            break;
+                        }
+                        let (new_tx, new_rx) = tokio::sync::mpsc::channel(64);
+                        let new_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+                        state.mitm_store.register_request(crate::mitm::store::RequestContext {
+                            cascade_id: cascade_id.clone(),
+                            pending_user_text: search_prompt.clone(),
+                            event_channel: new_tx,
+                            generation_params: Some(gp.clone()),
+                            pending_image: None,
+                            tools: None,
+                            tool_config: None,
+                            pending_tool_results: Vec::new(),
+                            tool_rounds: Vec::new(),
+                            last_function_calls: Vec::new(),
+                            call_id_to_name: std::collections::HashMap::new(),
+                            created_at: std::time::Instant::now(),
+                            gate: new_gate,
+                            trace_handle: trace.clone(),
+                            trace_turn: 0,
+                        }).await;
+                        mitm_rx = new_rx;
+                        tracing::debug!(
+                            cascade = %cascade_id, retries,
+                            "Search: empty response — re-registered context for follow-up"
+                        );
+                        continue;
+                    }
+                    break;
+                }
+                MitmEvent::UpstreamError(err) => {
+                    if let Some(ref t) = trace {
+                        t.record_error(format!("Upstream: {}", super::util::upstream_error_message(&err))).await;
+                        t.finish("upstream_error").await;
+                    }
+                    state.mitm_store.remove_request(&cascade_id).await;
+                    return upstream_err_response(&err);
+                }
+            }
+        }
+
+        // Extract grounding metadata (stored by dispatch_stream_events)
+        let grounding = state.mitm_store.take_grounding().await;
+        state.mitm_store.remove_request(&cascade_id).await;
+
+        if response_text.is_empty() && grounding.is_none() {
+            if let Some(ref t) = trace {
+                t.record_error(format!("Timeout: no search response after {timeout}s (retries: {retries})")).await;
+                t.finish("timeout").await;
+            }
+            return err_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("Timeout: no search response after {timeout}s"),
+                "upstream_error",
+            );
+        }
+
+        return {
+            // Finalize trace for channel-based path
+            if let Some(ref t) = trace {
+                t.record_response(0, crate::trace::ResponseSummary {
+                    text_len: response_text.len(), thinking_len: 0,
+                    text_preview: response_text.chars().take(200).collect(),
+                    finish_reason: Some("stop".to_string()),
+                    function_calls: Vec::new(), grounding: grounding.is_some(),
+                }).await;
+                if let Some((it, ot)) = last_usage.as_ref().map(|u| (u.input_tokens, u.output_tokens)) {
+                    t.set_usage(crate::trace::TrackedUsage {
+                        input_tokens: it, output_tokens: ot,
+                        thinking_tokens: 0, cache_read: 0,
+                    }).await;
+                }
+                t.finish("completed").await;
+            }
+            build_search_response(&body.query, model.name, response_text, grounding, last_usage.map(|u| (u.input_tokens, u.output_tokens)))
+        };
+    }
+
+    // ── Fallback: polling path (--no-mitm only) ──────────────────────────────
     let poll_result = poll_for_response(&state, &cascade_id, body.timeout).await;
     if let Some(ref err) = poll_result.upstream_error {
         return upstream_err_response(err);
     }
 
-    // Extract grounding metadata
     let grounding = state.mitm_store.take_grounding().await;
 
-    // The poll result text contains the model's summary (grounded response)
     let response_text = if !poll_result.text.is_empty() {
         poll_result.text.clone()
     } else {
-        // Fall back to MITM captured text
         state.mitm_store.take_response_text().await.unwrap_or_default()
     };
 
-    // Clean up
     state.mitm_store.remove_request(&cascade_id).await;
     state.mitm_store.clear_response_async().await;
 
-    // Build the search response
+    // Finalize trace for polling path
+    if let Some(ref t) = trace {
+        t.record_response(0, crate::trace::ResponseSummary {
+            text_len: response_text.len(), thinking_len: 0,
+            text_preview: response_text.chars().take(200).collect(),
+            finish_reason: Some("stop".to_string()),
+            function_calls: Vec::new(), grounding: grounding.is_some(),
+        }).await;
+        t.finish("completed").await;
+    }
+
+    build_search_response(&body.query, model.name, response_text, grounding, poll_result.usage.map(|u| (u.input_tokens, u.output_tokens)))
+}
+
+fn build_search_response(
+    query: &str,
+    model_name: &str,
+    response_text: String,
+    grounding: Option<serde_json::Value>,
+    usage: Option<(u64, u64)>,
+) -> axum::response::Response {
+    use axum::Json;
+
     let mut response = serde_json::json!({
         "object": "search_result",
-        "query": body.query,
-        "model": model.name,
+        "query": query,
+        "model": model_name,
         "summary": response_text,
     });
 
@@ -267,11 +431,11 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
     }
 
     // Include usage if available
-    if let Some(ref u) = poll_result.usage {
+    if let Some((input, output)) = usage {
         response["usage"] = serde_json::json!({
-            "input_tokens": u.input_tokens,
-            "output_tokens": u.output_tokens,
-            "total_tokens": u.input_tokens + u.output_tokens,
+            "input_tokens": input,
+            "output_tokens": output,
+            "total_tokens": input + output,
         });
     }
 

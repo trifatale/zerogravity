@@ -16,7 +16,7 @@ use axum::{
 };
 use rand::Rng;
 use std::sync::Arc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::models::{lookup_model, DEFAULT_MODEL, MODELS};
 use super::polling::{
@@ -30,8 +30,15 @@ use crate::mitm::store::PendingToolResult;
 #[derive(serde::Deserialize)]
 pub(crate) struct GeminiRequest {
     pub model: Option<String>,
-    /// User input text.
-    pub input: serde_json::Value,
+    /// User input text (our custom format).
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+    /// Official Gemini API format: [{"role": "user", "parts": [{"text": "..."}]}]
+    #[serde(default)]
+    pub contents: Option<Vec<serde_json::Value>>,
+    /// Shorthand: single text message (alias for simple requests).
+    #[serde(default)]
+    pub message: Option<String>,
     /// Gemini-native tools: [{"functionDeclarations": [...]}]
     #[serde(default)]
     pub tools: Option<Vec<serde_json::Value>>,
@@ -111,6 +118,14 @@ async fn build_usage_metadata(
     }
 }
 
+/// POST /v1/gemini — simple custom endpoint
+pub(crate) async fn handle_gemini(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<GeminiRequest>,
+) -> axum::response::Response {
+    handle_gemini_inner(state, body).await
+}
+
 /// POST /v1beta/*path — handles both :generateContent and :streamGenerateContent
 ///
 /// Parses paths like:
@@ -185,58 +200,105 @@ async fn handle_gemini_inner(
         );
     }
 
-    // Extract user text and optional image
+    // Extract user text and optional image.
+    // Priority: contents (official Gemini API) > input (our format) > message (shorthand)
     let mut image: Option<crate::proto::ImageData> = None;
-    let user_text = match &body.input {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(arr) => {
-            // Support array input: strings, {text: "..."}, or {inlineData: {mimeType, data}}
-            let mut parts: Vec<String> = Vec::new();
-            for item in arr {
-                match item {
-                    serde_json::Value::String(s) => parts.push(s.clone()),
-                    serde_json::Value::Object(obj) => {
-                        if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                            parts.push(text.to_string());
-                        }
-                        // Gemini-native inlineData format
-                        if image.is_none() {
-                            if let Some(inline) = obj.get("inlineData") {
-                                if let (Some(mime), Some(b64)) =
-                                    (inline["mimeType"].as_str(), inline["data"].as_str())
-                                {
-                                    if let Some(img) = super::util::parse_data_uri(&format!(
-                                        "data:{mime};base64,{b64}"
-                                    )) {
-                                        image = Some(img);
-                                    }
+    let user_text = if let Some(ref contents) = body.contents {
+        // Official Gemini API format: [{"role": "user", "parts": [{"text": "..."}]}]
+        // Extract text from the last user message.
+        let mut text_parts: Vec<String> = Vec::new();
+        for content in contents.iter().rev() {
+            let role = content.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+            if role != "user" { continue; }
+            if let Some(parts) = content.get("parts").and_then(|p| p.as_array()) {
+                for part in parts {
+                    if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                        text_parts.push(text.to_string());
+                    }
+                    // Handle inlineData image
+                    if image.is_none() {
+                        if let Some(inline) = part.get("inlineData") {
+                            if let (Some(mime), Some(b64)) =
+                                (inline["mimeType"].as_str(), inline["data"].as_str())
+                            {
+                                if let Some(img) = super::util::parse_data_uri(&format!(
+                                    "data:{mime};base64,{b64}"
+                                )) {
+                                    image = Some(img);
                                 }
-                            }
-                            // Also support OpenAI-style image_url in Gemini input
-                            if let Some(img) = super::util::extract_image_from_content(item) {
-                                image = Some(img);
                             }
                         }
                     }
-                    _ => {}
                 }
             }
-            if parts.is_empty() {
-                return err_response(
-                    StatusCode::BAD_REQUEST,
-                    "Gemini input array contains no text parts".to_string(),
-                    "invalid_request_error",
-                );
-            }
-            parts.join("\n")
+            if !text_parts.is_empty() { break; }
         }
-        _ => {
+        if text_parts.is_empty() {
             return err_response(
                 StatusCode::BAD_REQUEST,
-                "Gemini endpoint requires input as a string or array of text parts".to_string(),
+                "No text found in contents array".to_string(),
                 "invalid_request_error",
             );
         }
+        text_parts.join("\n")
+    } else if let Some(ref input) = body.input {
+        // Our custom format: input as string or array
+        match input {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(arr) => {
+                let mut parts: Vec<String> = Vec::new();
+                for item in arr {
+                    match item {
+                        serde_json::Value::String(s) => parts.push(s.clone()),
+                        serde_json::Value::Object(obj) => {
+                            if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
+                                parts.push(text.to_string());
+                            }
+                            if image.is_none() {
+                                if let Some(inline) = obj.get("inlineData") {
+                                    if let (Some(mime), Some(b64)) =
+                                        (inline["mimeType"].as_str(), inline["data"].as_str())
+                                    {
+                                        if let Some(img) = super::util::parse_data_uri(&format!(
+                                            "data:{mime};base64,{b64}"
+                                        )) {
+                                            image = Some(img);
+                                        }
+                                    }
+                                }
+                                if let Some(img) = super::util::extract_image_from_content(item) {
+                                    image = Some(img);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if parts.is_empty() {
+                    return err_response(
+                        StatusCode::BAD_REQUEST,
+                        "Gemini input array contains no text parts".to_string(),
+                        "invalid_request_error",
+                    );
+                }
+                parts.join("\n")
+            }
+            _ => {
+                return err_response(
+                    StatusCode::BAD_REQUEST,
+                    "Gemini input must be a string or array of text parts".to_string(),
+                    "invalid_request_error",
+                );
+            }
+        }
+    } else if let Some(ref msg) = body.message {
+        msg.clone()
+    } else {
+        return err_response(
+            StatusCode::BAD_REQUEST,
+            "Request must include 'contents' (Gemini API), 'input', or 'message'".to_string(),
+            "invalid_request_error",
+        );
     };
 
     // ── Build per-request state locally ──────────────────────────────────
@@ -320,14 +382,9 @@ async fn handle_gemini_inner(
         }
     });
 
-    // Build event channel for streaming
-    let has_custom_tools = tools.is_some();
-    let (mitm_rx, event_tx) = if has_custom_tools {
-        let (tx, rx) = tokio::sync::mpsc::channel(64);
-        (Some(rx), Some(tx))
-    } else {
-        (None, None)
-    };
+    // Build event channel — always created for MITM response path
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let (mitm_rx, event_tx) = (Some(rx), tx);
 
     // Build tool rounds now that cascade_id is known
     let mut tool_rounds: Vec<crate::mitm::store::ToolRound> = Vec::new();
@@ -340,7 +397,23 @@ async fn handle_gemini_inner(
         });
     }
 
-    // Register all per-request state atomically
+    // Start debug trace
+    let trace = state.trace.start(&cascade_id, "POST gemini", &model_name, body.stream);
+    if let Some(ref t) = trace {
+        t.set_client_request(crate::trace::ClientRequestSummary {
+            message_count: 1,
+            tool_count: body.tools.as_ref().map_or(0, |t| t.len()),
+            tool_round_count: tool_rounds.len(),
+            user_text_len: user_text.len(),
+            user_text_preview: user_text.chars().take(200).collect(),
+            system_prompt: false,
+            has_image: image.is_some(),
+        }).await;
+        t.start_turn().await;
+    }
+
+    let mitm_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mitm_gate_clone = mitm_gate.clone();
     state.mitm_store.register_request(crate::mitm::store::RequestContext {
         cascade_id: cascade_id.clone(),
         pending_user_text: user_text.clone(),
@@ -354,6 +427,9 @@ async fn handle_gemini_inner(
         last_function_calls: Vec::new(),
         call_id_to_name: std::collections::HashMap::new(),
         created_at: std::time::Instant::now(),
+        gate: mitm_gate_clone,
+        trace_handle: trace.clone(),
+        trace_turn: 0,
     }).await;
 
     // Send REAL user text to LS (no more dummy ".")
@@ -387,13 +463,36 @@ async fn handle_gemini_inner(
         }
     }
 
+    // Wait for MITM gate: 5s -> 502 if MITM enabled
+    let gate_start = std::time::Instant::now();
+    let gate_matched = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        mitm_gate.notified(),
+    ).await;
+    let gate_wait_ms = gate_start.elapsed().as_millis() as u64;
+    if gate_matched.is_err() {
+        if state.mitm_enabled {
+            state.mitm_store.remove_request(&cascade_id).await;
+            if let Some(ref t) = trace { t.record_error("MITM gate timeout (5s)".to_string()).await; t.finish("mitm_timeout").await; }
+            return err_response(
+                StatusCode::BAD_GATEWAY,
+                "MITM proxy did not match request within 5s".to_string(),
+                "mitm_timeout",
+            );
+        }
+        warn!(cascade = %cascade_id, "MITM gate timeout (--no-mitm mode)");
+    } else {
+        debug!(cascade = %cascade_id, gate_wait_ms, "MITM gate signaled -- request matched");
+        if let Some(ref t) = trace { t.record_mitm_match(0, gate_wait_ms).await; }
+    }
+
     // Dispatch to sync or stream
     let model_name = model_name.to_string();
     let timeout = body.timeout;
     if body.stream {
-        gemini_stream(state, model_name, cascade_id, timeout, mitm_rx).await
+        gemini_stream(state, model_name, cascade_id, timeout, mitm_rx, trace).await
     } else {
-        gemini_sync(state, model_name, cascade_id, timeout, mitm_rx).await
+        gemini_sync(state, model_name, cascade_id, timeout, mitm_rx, trace).await
     }
 }
 
@@ -405,6 +504,7 @@ async fn gemini_sync(
     cascade_id: String,
     timeout: u64,
     mitm_rx: Option<tokio::sync::mpsc::Receiver<crate::mitm::store::MitmEvent>>,
+    trace: Option<crate::trace::TraceHandle>,
 ) -> axum::response::Response {
     // Clear stale response and upstream errors (only if no pre-installed channel)
     if mitm_rx.is_none() {
@@ -418,6 +518,7 @@ async fn gemini_sync(
 
         let mut acc_text = String::new();
         let mut acc_thinking: Option<String> = None;
+        let mut last_usage: Option<crate::mitm::store::ApiUsage> = None;
 
         while let Some(event) = tokio::time::timeout(
             std::time::Duration::from_secs(timeout.saturating_sub(start.elapsed().as_secs())),
@@ -427,7 +528,8 @@ async fn gemini_sync(
             match event {
                 MitmEvent::ThinkingDelta(t) => { acc_thinking = Some(t); }
                 MitmEvent::TextDelta(t) => { acc_text = t; }
-                MitmEvent::Usage(_) | MitmEvent::Grounding(_) => {}
+                MitmEvent::Usage(u) => { last_usage = Some(u); }
+                MitmEvent::Grounding(_) => {}
                 MitmEvent::FunctionCall(calls) => {
                     let parts: Vec<serde_json::Value> = calls
                         .iter()
@@ -440,6 +542,21 @@ async fn gemini_sync(
                             })
                         })
                         .collect();
+                    if let Some(ref t) = trace {
+                        let fc_summaries: Vec<crate::trace::FunctionCallSummary> = calls.iter().map(|fc| {
+                            crate::trace::FunctionCallSummary {
+                                name: fc.name.clone(),
+                                args_preview: serde_json::to_string(&fc.args).unwrap_or_default().chars().take(200).collect(),
+                            }
+                        }).collect();
+                        t.record_response(0, crate::trace::ResponseSummary {
+                            text_len: 0, thinking_len: acc_thinking.as_ref().map_or(0, |s| s.len()),
+                            text_preview: String::new(),
+                            finish_reason: Some("STOP".to_string()),
+                            function_calls: fc_summaries, grounding: false,
+                        }).await;
+                        t.finish("tool_call").await;
+                    }
                     state.mitm_store.remove_request(&cascade_id).await;
                     return Json(serde_json::json!({
                         "candidates": [{
@@ -477,6 +594,18 @@ async fn gemini_sync(
                         parts.push(serde_json::json!({"text": t, "thought": true}));
                     }
                     parts.push(serde_json::json!({"text": acc_text}));
+                    if let Some(ref t) = trace {
+                        t.record_response(0, crate::trace::ResponseSummary {
+                            text_len: acc_text.len(), thinking_len: acc_thinking.as_ref().map_or(0, |s| s.len()),
+                            text_preview: acc_text.chars().take(200).collect(),
+                            finish_reason: Some("STOP".to_string()),
+                            function_calls: Vec::new(), grounding: false,
+                        }).await;
+                        if let Some(ref u) = last_usage {
+                            t.set_usage(crate::trace::TrackedUsage { input_tokens: u.input_tokens, output_tokens: u.output_tokens, thinking_tokens: u.thinking_output_tokens, cache_read: u.cache_read_input_tokens }).await;
+                        }
+                        t.finish("completed").await;
+                    }
                     state.mitm_store.remove_request(&cascade_id).await;
                     return Json(serde_json::json!({
                         "candidates": [{
@@ -487,11 +616,33 @@ async fn gemini_sync(
                             "finishReason": "STOP",
                         }],
                         "modelVersion": model_name,
-                        "usageMetadata": build_usage_metadata(&state.mitm_store, &cascade_id).await,
+                        "usageMetadata": if let Some(ref u) = last_usage {
+                            serde_json::json!({
+                                "promptTokenCount": u.input_tokens,
+                                "candidatesTokenCount": u.output_tokens,
+                                "totalTokenCount": u.input_tokens + u.output_tokens,
+                                "thoughtsTokenCount": u.thinking_output_tokens,
+                                "cachedContentTokenCount": u.cache_read_input_tokens,
+                            })
+                        } else {
+                            build_usage_metadata(&state.mitm_store, &cascade_id).await
+                        },
                     }))
                     .into_response();
                 }
                 MitmEvent::UpstreamError(err) => {
+                    if let Some(ref t) = trace {
+                        t.record_response(0, crate::trace::ResponseSummary {
+                            text_len: acc_text.len(), thinking_len: acc_thinking.as_ref().map_or(0, |s| s.len()),
+                            text_preview: acc_text.chars().take(200).collect(),
+                            finish_reason: Some("STOP".to_string()),
+                            function_calls: Vec::new(), grounding: false,
+                        }).await;
+                        if let Some(ref u) = last_usage {
+                            t.set_usage(crate::trace::TrackedUsage { input_tokens: u.input_tokens, output_tokens: u.output_tokens, thinking_tokens: u.thinking_output_tokens, cache_read: u.cache_read_input_tokens }).await;
+                        }
+                        t.finish("upstream_error").await;
+                    }
                     state.mitm_store.remove_request(&cascade_id).await;
                     return upstream_err_response(&err);
                 }
@@ -499,6 +650,10 @@ async fn gemini_sync(
         }
 
         // Timeout
+        if let Some(ref t) = trace {
+            t.record_error(format!("Timeout: no response after {timeout}s")).await;
+            t.finish("timeout").await;
+        }
         state.mitm_store.remove_request(&cascade_id).await;
         return (
             axum::http::StatusCode::GATEWAY_TIMEOUT,
@@ -541,6 +696,25 @@ async fn gemini_sync(
             })
             .collect();
 
+        // Record trace
+        if let Some(ref t) = trace {
+            let fc_summaries: Vec<crate::trace::FunctionCallSummary> = calls.iter().map(|fc| {
+                crate::trace::FunctionCallSummary {
+                    name: fc.name.clone(),
+                    args_preview: serde_json::to_string(&fc.args).unwrap_or_default().chars().take(200).collect(),
+                }
+            }).collect();
+            t.record_response(0, crate::trace::ResponseSummary {
+                text_len: 0,
+                thinking_len: 0,
+                text_preview: String::new(),
+                finish_reason: Some("STOP".to_string()),
+                function_calls: fc_summaries,
+                grounding: false,
+            }).await;
+            t.finish("tool_call").await;
+        }
+
         return Json(serde_json::json!({
             "candidates": [{
                 "content": {
@@ -561,6 +735,19 @@ async fn gemini_sync(
         parts.push(serde_json::json!({"text": thinking, "thought": true}));
     }
     parts.push(serde_json::json!({"text": poll_result.text}));
+
+    // Record trace
+    if let Some(ref t) = trace {
+        t.record_response(0, crate::trace::ResponseSummary {
+            text_len: poll_result.text.len(),
+            thinking_len: poll_result.thinking.as_ref().map_or(0, |s| s.len()),
+            text_preview: poll_result.text.chars().take(200).collect(),
+            finish_reason: Some("STOP".to_string()),
+            function_calls: Vec::new(),
+            grounding: false,
+        }).await;
+        t.finish("completed").await;
+    }
 
     Json(serde_json::json!({
         "candidates": [{
@@ -584,11 +771,13 @@ async fn gemini_stream(
     cascade_id: String,
     timeout: u64,
     mitm_rx: Option<tokio::sync::mpsc::Receiver<crate::mitm::store::MitmEvent>>,
+    trace: Option<crate::trace::TraceHandle>,
 ) -> axum::response::Response {
     let stream = async_stream::stream! {
         let start = std::time::Instant::now();
         let mut last_text = String::new();
         let mut last_thinking = String::new();
+        let mut last_usage: Option<crate::mitm::store::ApiUsage> = None;
 
         // Clear stale response (only if no pre-installed channel)
         if mitm_rx.is_none() {
@@ -665,13 +854,34 @@ async fn gemini_stream(
                             "modelVersion": model_name,
                         })).unwrap_or_default()));
                         yield Ok(Event::default().data("[DONE]"));
+                        if let Some(ref t) = trace {
+                            let fc_summaries: Vec<crate::trace::FunctionCallSummary> = calls.iter().map(|fc| crate::trace::FunctionCallSummary {
+                                name: fc.name.clone(), args_preview: serde_json::to_string(&fc.args).unwrap_or_default().chars().take(200).collect(),
+                            }).collect();
+                            t.record_response(0, crate::trace::ResponseSummary {
+                                text_len: 0, thinking_len: last_thinking.len(), text_preview: String::new(),
+                                finish_reason: Some("STOP".to_string()),
+                                function_calls: fc_summaries, grounding: false,
+                            }).await;
+                            t.finish("tool_call").await;
+                        }
                         state.mitm_store.remove_request(&cascade_id).await;
                         return;
                     }
                     MitmEvent::ResponseComplete => {
                         if !last_text.is_empty() {
                             // Final chunk with finishReason + usageMetadata
-                            let usage_meta = build_usage_metadata(&state.mitm_store, &cascade_id).await;
+                            let usage_meta = if let Some(ref u) = last_usage {
+                                serde_json::json!({
+                                    "promptTokenCount": u.input_tokens,
+                                    "candidatesTokenCount": u.output_tokens,
+                                    "totalTokenCount": u.input_tokens + u.output_tokens,
+                                    "thoughtsTokenCount": u.thinking_output_tokens,
+                                    "cachedContentTokenCount": u.cache_read_input_tokens,
+                                })
+                            } else {
+                                build_usage_metadata(&state.mitm_store, &cascade_id).await
+                            };
                             yield Ok(Event::default().data(serde_json::to_string(&serde_json::json!({
                                 "candidates": [{
                                     "content": {
@@ -684,6 +894,15 @@ async fn gemini_stream(
                                 "modelVersion": model_name,
                             })).unwrap_or_default()));
                             yield Ok(Event::default().data("[DONE]"));
+                            if let Some(ref t) = trace {
+                                t.record_response(0, crate::trace::ResponseSummary {
+                                    text_len: last_text.len(), thinking_len: last_thinking.len(),
+                                    text_preview: last_text.chars().take(200).collect(),
+                                    finish_reason: Some("STOP".to_string()),
+                                    function_calls: Vec::new(), grounding: false,
+                                }).await;
+                                t.finish("completed").await;
+                            }
                             state.mitm_store.remove_request(&cascade_id).await;
                             return;
                         } else if !last_thinking.is_empty() && !did_unblock_ls {
@@ -714,10 +933,15 @@ async fn gemini_stream(
                             }
                         })).unwrap()));
                         yield Ok(Event::default().data("[DONE]"));
+                        if let Some(ref t) = trace {
+                            t.record_error(format!("Upstream: {}", error_msg)).await;
+                            t.finish("upstream_error").await;
+                        }
                         state.mitm_store.remove_request(&cascade_id).await;
                         return;
                     }
-                    MitmEvent::Usage(_) | MitmEvent::Grounding(_) => {}
+                    MitmEvent::Usage(u) => { last_usage = Some(u); }
+                    MitmEvent::Grounding(_) => {}
                 }
             }
 
@@ -730,6 +954,10 @@ async fn gemini_stream(
                     "code": 504,
                 }
             })).unwrap()));
+            if let Some(ref t) = trace {
+                t.record_error(format!("Timeout: {timeout}s")).await;
+                t.finish("timeout").await;
+            }
             yield Ok(Event::default().data("[DONE]"));
             return;
         }
