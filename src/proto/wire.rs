@@ -26,8 +26,6 @@ pub fn decode_varint(buf: &[u8]) -> Option<(u64, usize)> {
     None
 }
 
-
-
 /// Encode a varint into an existing buffer.
 pub fn encode_varint(buf: &mut Vec<u8>, mut val: u64) {
     loop {
@@ -118,9 +116,6 @@ mod tests {
         assert_eq!(decode_varint(&[0x96, 0x01]), Some((150, 2)));
         assert_eq!(decode_varint(&[0xAC, 0x02]), Some((300, 2)));
     }
-
-
-
 
     #[test]
     fn test_encode_decode_roundtrip() {

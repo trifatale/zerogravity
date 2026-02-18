@@ -22,16 +22,12 @@ pub struct SessionManager {
     sessions: RwLock<HashMap<String, Session>>,
 }
 
-
-
 impl SessionManager {
     pub fn new() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
         }
     }
-
-
 
     /// List all active sessions.
     pub async fn list_sessions(&self) -> serde_json::Value {

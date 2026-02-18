@@ -264,8 +264,6 @@ fn looks_like_valid_message(fields: &[ProtoField], original_len: usize) -> bool 
     }
 }
 
-
-
 /// Search a decoded protobuf message tree for usage-like structures.
 ///
 /// Uses the exact field numbers from the reverse-engineered ModelUsageStats schema:

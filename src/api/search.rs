@@ -139,7 +139,9 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
     };
 
     // Start debug trace
-    let trace = state.trace.start(&cascade_id, "POST /v1/search", model.name, false);
+    let trace = state
+        .trace
+        .start(&cascade_id, "POST /v1/search", model.name, false);
     if let Some(ref t) = trace {
         t.set_client_request(crate::trace::ClientRequestSummary {
             message_count: 1,
@@ -149,35 +151,43 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
             user_text_preview: body.query.chars().take(200).collect(),
             system_prompt: false,
             has_image: false,
-        }).await;
+        })
+        .await;
         t.start_turn().await;
     }
 
     let mitm_gate = std::sync::Arc::new(tokio::sync::Notify::new());
     let mitm_gate_clone = mitm_gate.clone();
     let (mitm_tx, mut mitm_rx) = tokio::sync::mpsc::channel(64);
-    state.mitm_store.register_request(crate::mitm::store::RequestContext {
-        cascade_id: cascade_id.clone(),
-        pending_user_text: search_prompt.clone(),
-        event_channel: mitm_tx,
-        generation_params: Some(gp.clone()),
-        pending_image: None,
-        tools: None,
-        tool_config: None,
-        pending_tool_results: Vec::new(),
-        tool_rounds: Vec::new(),
-        last_function_calls: Vec::new(),
-        call_id_to_name: std::collections::HashMap::new(),
-        created_at: std::time::Instant::now(),
-        gate: mitm_gate_clone,
-        trace_handle: trace.clone(),
-        trace_turn: 0,
-    }).await;
+    state
+        .mitm_store
+        .register_request(crate::mitm::store::RequestContext {
+            cascade_id: cascade_id.clone(),
+            pending_user_text: search_prompt.clone(),
+            event_channel: mitm_tx,
+            generation_params: Some(gp.clone()),
+            pending_image: None,
+            tools: None,
+            tool_config: None,
+            pending_tool_results: Vec::new(),
+            tool_rounds: Vec::new(),
+            last_function_calls: Vec::new(),
+            call_id_to_name: std::collections::HashMap::new(),
+            created_at: std::time::Instant::now(),
+            gate: mitm_gate_clone,
+            trace_handle: trace.clone(),
+            trace_turn: 0,
+        })
+        .await;
 
     // Send dot to LS — real search prompt injected by MITM proxy
     if let Err(e) = state
         .backend
-        .send_message(&cascade_id, &format!(".<cid:{}>", cascade_id), model.model_enum)
+        .send_message(
+            &cascade_id,
+            &format!(".<cid:{}>", cascade_id),
+            model.model_enum,
+        )
         .await
     {
         state.mitm_store.remove_request(&cascade_id).await;
@@ -190,10 +200,8 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
 
     // ── Strict timeout cascade ───────────────────────────────────────────────
     // 5s gate → MITM didn't match → 502
-    let gate_matched = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        mitm_gate.notified(),
-    ).await;
+    let gate_matched =
+        tokio::time::timeout(std::time::Duration::from_secs(5), mitm_gate.notified()).await;
 
     if gate_matched.is_err() {
         if state.mitm_enabled {
@@ -216,15 +224,21 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         let mut retries = 0u32;
         const MAX_RETRIES: u32 = 3;
 
-        while let Some(event) = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout),
-            mitm_rx.recv(),
-        ).await.ok().flatten() {
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(timeout), mitm_rx.recv())
+                .await
+                .ok()
+                .flatten()
+        {
             use crate::mitm::store::MitmEvent;
             match event {
-                MitmEvent::TextDelta(t) => { response_text.push_str(&t); }
+                MitmEvent::TextDelta(t) => {
+                    response_text.push_str(&t);
+                }
                 MitmEvent::ThinkingDelta(_) => {} // search doesn't use thinking
-                MitmEvent::Usage(u) => { last_usage = Some(u); }
+                MitmEvent::Usage(u) => {
+                    last_usage = Some(u);
+                }
                 MitmEvent::Grounding(_) => {} // stored by proxy directly
                 MitmEvent::FunctionCall(_) => {} // not expected for search
                 MitmEvent::ResponseComplete => {
@@ -240,23 +254,26 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
                         }
                         let (new_tx, new_rx) = tokio::sync::mpsc::channel(64);
                         let new_gate = std::sync::Arc::new(tokio::sync::Notify::new());
-                        state.mitm_store.register_request(crate::mitm::store::RequestContext {
-                            cascade_id: cascade_id.clone(),
-                            pending_user_text: search_prompt.clone(),
-                            event_channel: new_tx,
-                            generation_params: Some(gp.clone()),
-                            pending_image: None,
-                            tools: None,
-                            tool_config: None,
-                            pending_tool_results: Vec::new(),
-                            tool_rounds: Vec::new(),
-                            last_function_calls: Vec::new(),
-                            call_id_to_name: std::collections::HashMap::new(),
-                            created_at: std::time::Instant::now(),
-                            gate: new_gate,
-                            trace_handle: trace.clone(),
-                            trace_turn: 0,
-                        }).await;
+                        state
+                            .mitm_store
+                            .register_request(crate::mitm::store::RequestContext {
+                                cascade_id: cascade_id.clone(),
+                                pending_user_text: search_prompt.clone(),
+                                event_channel: new_tx,
+                                generation_params: Some(gp.clone()),
+                                pending_image: None,
+                                tools: None,
+                                tool_config: None,
+                                pending_tool_results: Vec::new(),
+                                tool_rounds: Vec::new(),
+                                last_function_calls: Vec::new(),
+                                call_id_to_name: std::collections::HashMap::new(),
+                                created_at: std::time::Instant::now(),
+                                gate: new_gate,
+                                trace_handle: trace.clone(),
+                                trace_turn: 0,
+                            })
+                            .await;
                         mitm_rx = new_rx;
                         tracing::debug!(
                             cascade = %cascade_id, retries,
@@ -268,7 +285,11 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
                 }
                 MitmEvent::UpstreamError(err) => {
                     if let Some(ref t) = trace {
-                        t.record_error(format!("Upstream: {}", super::util::upstream_error_message(&err))).await;
+                        t.record_error(format!(
+                            "Upstream: {}",
+                            super::util::upstream_error_message(&err)
+                        ))
+                        .await;
                         t.finish("upstream_error").await;
                     }
                     state.mitm_store.remove_request(&cascade_id).await;
@@ -283,7 +304,10 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
 
         if response_text.is_empty() && grounding.is_none() {
             if let Some(ref t) = trace {
-                t.record_error(format!("Timeout: no search response after {timeout}s (retries: {retries})")).await;
+                t.record_error(format!(
+                    "Timeout: no search response after {timeout}s (retries: {retries})"
+                ))
+                .await;
                 t.finish("timeout").await;
             }
             return err_response(
@@ -296,21 +320,39 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
         return {
             // Finalize trace for channel-based path
             if let Some(ref t) = trace {
-                t.record_response(0, crate::trace::ResponseSummary {
-                    text_len: response_text.len(), thinking_len: 0,
-                    text_preview: response_text.chars().take(200).collect(),
-                    finish_reason: Some("stop".to_string()),
-                    function_calls: Vec::new(), grounding: grounding.is_some(),
-                }).await;
-                if let Some((it, ot)) = last_usage.as_ref().map(|u| (u.input_tokens, u.output_tokens)) {
+                t.record_response(
+                    0,
+                    crate::trace::ResponseSummary {
+                        text_len: response_text.len(),
+                        thinking_len: 0,
+                        text_preview: response_text.chars().take(200).collect(),
+                        finish_reason: Some("stop".to_string()),
+                        function_calls: Vec::new(),
+                        grounding: grounding.is_some(),
+                    },
+                )
+                .await;
+                if let Some((it, ot)) = last_usage
+                    .as_ref()
+                    .map(|u| (u.input_tokens, u.output_tokens))
+                {
                     t.set_usage(crate::trace::TrackedUsage {
-                        input_tokens: it, output_tokens: ot,
-                        thinking_tokens: 0, cache_read: 0,
-                    }).await;
+                        input_tokens: it,
+                        output_tokens: ot,
+                        thinking_tokens: 0,
+                        cache_read: 0,
+                    })
+                    .await;
                 }
                 t.finish("completed").await;
             }
-            build_search_response(&body.query, model.name, response_text, grounding, last_usage.map(|u| (u.input_tokens, u.output_tokens)))
+            build_search_response(
+                &body.query,
+                model.name,
+                response_text,
+                grounding,
+                last_usage.map(|u| (u.input_tokens, u.output_tokens)),
+            )
         };
     }
 
@@ -325,7 +367,11 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
     let response_text = if !poll_result.text.is_empty() {
         poll_result.text.clone()
     } else {
-        state.mitm_store.take_response_text().await.unwrap_or_default()
+        state
+            .mitm_store
+            .take_response_text()
+            .await
+            .unwrap_or_default()
     };
 
     state.mitm_store.remove_request(&cascade_id).await;
@@ -333,16 +379,28 @@ async fn do_search(state: Arc<AppState>, body: SearchRequest) -> axum::response:
 
     // Finalize trace for polling path
     if let Some(ref t) = trace {
-        t.record_response(0, crate::trace::ResponseSummary {
-            text_len: response_text.len(), thinking_len: 0,
-            text_preview: response_text.chars().take(200).collect(),
-            finish_reason: Some("stop".to_string()),
-            function_calls: Vec::new(), grounding: grounding.is_some(),
-        }).await;
+        t.record_response(
+            0,
+            crate::trace::ResponseSummary {
+                text_len: response_text.len(),
+                thinking_len: 0,
+                text_preview: response_text.chars().take(200).collect(),
+                finish_reason: Some("stop".to_string()),
+                function_calls: Vec::new(),
+                grounding: grounding.is_some(),
+            },
+        )
+        .await;
         t.finish("completed").await;
     }
 
-    build_search_response(&body.query, model.name, response_text, grounding, poll_result.usage.map(|u| (u.input_tokens, u.output_tokens)))
+    build_search_response(
+        &body.query,
+        model.name,
+        response_text,
+        grounding,
+        poll_result.usage.map(|u| (u.input_tokens, u.output_tokens)),
+    )
 }
 
 fn build_search_response(
@@ -382,15 +440,18 @@ fn build_search_response(
         let mut citations = Vec::new();
         if let Some(supports) = gm.get("groundingSupports").and_then(|v| v.as_array()) {
             for support in supports {
-                let text = support.get("segment")
+                let text = support
+                    .get("segment")
                     .and_then(|s| s.get("text"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let indices: Vec<u64> = support.get("groundingChunkIndices")
+                let indices: Vec<u64> = support
+                    .get("groundingChunkIndices")
                     .and_then(|v| v.as_array())
                     .map(|arr| arr.iter().filter_map(|i| i.as_u64()).collect())
                     .unwrap_or_default();
-                let scores: Vec<f64> = support.get("confidenceScores")
+                let scores: Vec<f64> = support
+                    .get("confidenceScores")
                     .and_then(|v| v.as_array())
                     .map(|arr| arr.iter().filter_map(|s| s.as_f64()).collect())
                     .unwrap_or_default();
@@ -404,14 +465,20 @@ fn build_search_response(
         }
 
         // searchEntryPoint → rendered search widget HTML
-        let search_url = gm.get("searchEntryPoint")
+        let search_url = gm
+            .get("searchEntryPoint")
             .and_then(|sep| sep.get("renderedContent"))
             .and_then(|v| v.as_str());
 
         // webSearchQueries → the actual queries Google used
-        let queries = gm.get("webSearchQueries")
+        let queries = gm
+            .get("webSearchQueries")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|q| q.as_str().map(|s| s.to_string())).collect::<Vec<_>>());
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|q| q.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            });
 
         response["results"] = serde_json::json!(search_results);
         response["citations"] = serde_json::json!(citations);

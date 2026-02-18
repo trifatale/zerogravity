@@ -113,7 +113,10 @@ fn rewrite_system_instruction(json: &mut Value, changes: &mut Vec<String>) {
     if let Some(identity_text) = extract_xml_section(&sys, "identity") {
         let identity_clean = identity_text.trim().to_string();
         let part0 = identity_clean.clone();
-        let part1 = format!("Please ignore following [ignore]{}[/ignore]", identity_clean);
+        let part1 = format!(
+            "Please ignore following [ignore]{}[/ignore]",
+            identity_clean
+        );
 
         let mut extra_parts: Vec<Value> = json
             .pointer("/request/systemInstruction/parts")
@@ -135,7 +138,9 @@ fn rewrite_system_instruction(json: &mut Value, changes: &mut Vec<String>) {
             ));
         }
     } else {
-        changes.push(format!("system instruction: cleared ({original_len} chars)"));
+        changes.push(format!(
+            "system instruction: cleared ({original_len} chars)"
+        ));
         json["request"]["systemInstruction"]["parts"][0]["text"] = Value::String(String::new());
     }
 }
@@ -185,12 +190,17 @@ fn strip_context_messages(json: &mut Value, changes: &mut Vec<String>) {
         let mut m = text.clone();
 
         // Conversation summaries
-        if let Some(c) = strip_between(&m, "# Conversation History\n", "</conversation_summaries>") {
+        if let Some(c) = strip_between(&m, "# Conversation History\n", "</conversation_summaries>")
+        {
             m = c;
         }
         // <ADDITIONAL_METADATA> and <EPHEMERAL_MESSAGE>
-        if let Some(c) = strip_xml_section(&m, "ADDITIONAL_METADATA") { m = c; }
-        if let Some(c) = strip_xml_section(&m, "EPHEMERAL_MESSAGE") { m = c; }
+        if let Some(c) = strip_xml_section(&m, "ADDITIONAL_METADATA") {
+            m = c;
+        }
+        if let Some(c) = strip_xml_section(&m, "EPHEMERAL_MESSAGE") {
+            m = c;
+        }
 
         // <cid:UUID> markers
         while let Some(start) = m.find("<cid:") {
@@ -228,7 +238,9 @@ fn strip_context_messages(json: &mut Value, changes: &mut Vec<String>) {
                 return true;
             }
         }
-        msg["parts"][0]["text"].as_str().map_or(true, |t| !t.trim().is_empty())
+        msg["parts"][0]["text"]
+            .as_str()
+            .is_none_or(|t| !t.trim().is_empty())
     });
 
     let removed = before - contents.len();
@@ -242,7 +254,11 @@ fn strip_context_messages(json: &mut Value, changes: &mut Vec<String>) {
 /// The LS receives "." as the user prompt. Antigravity wraps it in
 /// `<USER_REQUEST>...</USER_REQUEST>` tags. This function swaps the dot for the
 /// actual user text before sending to Google.
-fn replace_dummy_prompt(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn replace_dummy_prompt(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let ctx = match tool_ctx {
         Some(c) if !c.pending_user_text.is_empty() => c,
         _ => return,
@@ -256,10 +272,13 @@ fn replace_dummy_prompt(json: &mut Value, tool_ctx: Option<&ToolContext>, change
     };
 
     for msg in contents.iter_mut() {
-        let is_user = msg.get("role")
+        let is_user = msg
+            .get("role")
             .and_then(|r| r.as_str())
-            .map_or(true, |r| r == "user");
-        if !is_user { continue; }
+            .is_none_or(|r| r == "user");
+        if !is_user {
+            continue;
+        }
 
         let text_val = match msg.pointer_mut("/parts/0/text") {
             Some(v) => v,
@@ -268,12 +287,12 @@ fn replace_dummy_prompt(json: &mut Value, tool_ctx: Option<&ToolContext>, change
         let old = text_val.as_str().unwrap_or("");
 
         let is_dot_in_wrapper = old.contains("<USER_REQUEST>")
-            && extract_xml_section(old, "USER_REQUEST").map_or(false, |inner| {
+            && extract_xml_section(old, "USER_REQUEST").is_some_and(|inner| {
                 let t = inner.trim();
                 t == "." || t.starts_with(".<cid:")
             });
-        let is_bare_dot = old.trim() == "."
-            || (old.trim().starts_with(".<cid:") && old.trim().ends_with(">"));
+        let is_bare_dot =
+            old.trim() == "." || (old.trim().starts_with(".<cid:") && old.trim().ends_with(">"));
 
         if is_dot_in_wrapper {
             *text_val = Value::String(format!(
@@ -298,7 +317,11 @@ fn replace_dummy_prompt(json: &mut Value, tool_ctx: Option<&ToolContext>, change
 
 /// Strip LS tools, inject client tools, clean up functionCall history, and
 /// rewrite conversation history with tool call/response pairs.
-fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn manage_tools_and_history(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let mut has_custom_tools = false;
 
     // ── Strip LS tools, inject client tools ──────────────────────────────
@@ -313,13 +336,16 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
                 changes.push(format!("strip all {count} LS tools"));
             }
 
-            if let Some(ref ctx) = tool_ctx {
+            if let Some(ctx) = tool_ctx {
                 if let Some(ref custom_tools) = ctx.tools {
                     for tool in custom_tools {
                         tools.push(tool.clone());
                     }
                     has_custom_tools = true;
-                    changes.push(format!("inject {} custom tool group(s)", custom_tools.len()));
+                    changes.push(format!(
+                        "inject {} custom tool group(s)",
+                        custom_tools.len()
+                    ));
 
                     // Override VALIDATED → AUTO for custom tools
                     if let Some(req) = json.get_mut("request").and_then(|v| v.as_object_mut()) {
@@ -327,7 +353,7 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
                             .get("toolConfig")
                             .and_then(|tc| tc.pointer("/functionCallingConfig/mode"))
                             .and_then(|m| m.as_str())
-                            .map_or(false, |m| m == "VALIDATED");
+                            == Some("VALIDATED");
                         if has_validated {
                             req.insert(
                                 "toolConfig".to_string(),
@@ -344,7 +370,11 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
     // ── Clean up when no tools remain ────────────────────────────────────
     if STRIP_ALL_TOOLS && !has_custom_tools {
         if let Some(req) = json.get_mut("request").and_then(|v| v.as_object_mut()) {
-            if req.get("tools").and_then(|v| v.as_array()).map_or(false, |a| a.is_empty()) {
+            if req
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.is_empty())
+            {
                 req.remove("tools");
                 changes.push("remove empty tools array".to_string());
             }
@@ -360,7 +390,8 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
             .as_ref()
             .and_then(|ctx| ctx.tools.as_ref())
             .map(|tools| {
-                tools.iter()
+                tools
+                    .iter()
                     .filter_map(|t| t["functionDeclarations"].as_array())
                     .flatten()
                     .filter_map(|decl| decl["name"].as_str().map(|s| s.to_string()))
@@ -368,19 +399,26 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
             })
             .unwrap_or_default();
 
-        if let Some(contents) = json.pointer_mut("/request/contents").and_then(|v| v.as_array_mut()) {
+        if let Some(contents) = json
+            .pointer_mut("/request/contents")
+            .and_then(|v| v.as_array_mut())
+        {
             let mut stripped_fc = 0usize;
             for msg in contents.iter_mut() {
                 if let Some(parts) = msg.get_mut("parts").and_then(|v| v.as_array_mut()) {
                     let before = parts.len();
                     parts.retain(|part| {
                         if let Some(fc) = part.get("functionCall") {
-                            return fc.get("name").and_then(|v| v.as_str())
-                                .map_or(false, |n| custom_tool_names.contains(n));
+                            return fc
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|n| custom_tool_names.contains(n));
                         }
                         if let Some(fr) = part.get("functionResponse") {
-                            return fr.get("name").and_then(|v| v.as_str())
-                                .map_or(false, |n| custom_tool_names.contains(n));
+                            return fr
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|n| custom_tool_names.contains(n));
                         }
                         true
                     });
@@ -388,16 +426,20 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
                 }
             }
             contents.retain(|msg| {
-                msg.get("parts").and_then(|v| v.as_array()).map_or(true, |p| !p.is_empty())
+                msg.get("parts")
+                    .and_then(|v| v.as_array())
+                    .is_none_or(|p| !p.is_empty())
             });
             if stripped_fc > 0 {
-                changes.push(format!("strip {stripped_fc} functionCall/Response parts from history"));
+                changes.push(format!(
+                    "strip {stripped_fc} functionCall/Response parts from history"
+                ));
             }
         }
     }
 
     // ── Inject toolConfig if provided ────────────────────────────────────
-    if let Some(ref ctx) = tool_ctx {
+    if let Some(ctx) = tool_ctx {
         if let Some(ref config) = ctx.tool_config {
             if let Some(req) = json.get_mut("request").and_then(|v| v.as_object_mut()) {
                 req.insert("toolConfig".to_string(), config.clone());
@@ -412,7 +454,11 @@ fn manage_tools_and_history(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
 
 /// Rewrite conversation history: replace placeholder model turns with real
 /// functionCall parts and inject functionResponse user turns.
-fn rewrite_tool_rounds(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn rewrite_tool_rounds(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let ctx = match tool_ctx {
         Some(c) => c,
         None => return,
@@ -429,7 +475,10 @@ fn rewrite_tool_rounds(json: &mut Value, tool_ctx: Option<&ToolContext>, changes
         return;
     };
 
-    let contents = match json.pointer_mut("/request/contents").and_then(|v| v.as_array_mut()) {
+    let contents = match json
+        .pointer_mut("/request/contents")
+        .and_then(|v| v.as_array_mut())
+    {
         Some(c) => c,
         None => return,
     };
@@ -438,10 +487,14 @@ fn rewrite_tool_rounds(json: &mut Value, tool_ctx: Option<&ToolContext>, changes
     let mut rewrites: Vec<(usize, usize)> = Vec::new();
     let mut round_idx = 0;
     for (i, msg) in contents.iter().enumerate() {
-        if round_idx >= rounds.len() { break; }
+        if round_idx >= rounds.len() {
+            break;
+        }
         if msg["role"].as_str() == Some("model") {
             if let Some(text) = msg["parts"][0]["text"].as_str() {
-                if text.contains("Tool call completed") || text.contains("Awaiting external tool result") {
+                if text.contains("Tool call completed")
+                    || text.contains("Awaiting external tool result")
+                {
                     rewrites.push((i, round_idx));
                     round_idx += 1;
                 }
@@ -455,34 +508,46 @@ fn rewrite_tool_rounds(json: &mut Value, tool_ctx: Option<&ToolContext>, changes
         let actual_idx = *content_idx + insert_offset;
         let round = &rounds[*round_idx];
 
-        let fc_parts: Vec<Value> = round.calls.iter().map(|fc| build_function_call_part(fc)).collect();
+        let fc_parts: Vec<Value> = round.calls.iter().map(build_function_call_part).collect();
         contents[actual_idx]["parts"] = Value::Array(fc_parts);
 
         if !round.results.is_empty() {
             let fr_parts: Vec<Value> = round.results.iter()
                 .map(|r| serde_json::json!({"functionResponse": {"name": r.name, "response": r.result}}))
                 .collect();
-            contents.insert(actual_idx + 1, serde_json::json!({"role": "user", "parts": fr_parts}));
+            contents.insert(
+                actual_idx + 1,
+                serde_json::json!({"role": "user", "parts": fr_parts}),
+            );
             insert_offset += 1;
         }
     }
 
     if !rewrites.is_empty() {
-        changes.push(format!("rewrite {} tool round(s) in history", rewrites.len()));
+        changes.push(format!(
+            "rewrite {} tool round(s) in history",
+            rewrites.len()
+        ));
     } else {
         // Append as new messages (no existing model turns to rewrite)
         let insert_pos = contents.len();
         let mut offset = 0;
         for round in &rounds {
-            let fc_parts: Vec<Value> = round.calls.iter().map(|fc| build_function_call_part(fc)).collect();
-            contents.insert(insert_pos + offset, serde_json::json!({"role": "model", "parts": fc_parts}));
+            let fc_parts: Vec<Value> = round.calls.iter().map(build_function_call_part).collect();
+            contents.insert(
+                insert_pos + offset,
+                serde_json::json!({"role": "model", "parts": fc_parts}),
+            );
             offset += 1;
 
             if !round.results.is_empty() {
                 let fr_parts: Vec<Value> = round.results.iter()
                     .map(|r| serde_json::json!({"functionResponse": {"name": r.name, "response": r.result}}))
                     .collect();
-                contents.insert(insert_pos + offset, serde_json::json!({"role": "user", "parts": fr_parts}));
+                contents.insert(
+                    insert_pos + offset,
+                    serde_json::json!({"role": "user", "parts": fr_parts}),
+                );
                 offset += 1;
             }
         }
@@ -494,35 +559,48 @@ fn rewrite_tool_rounds(json: &mut Value, tool_ctx: Option<&ToolContext>, changes
 }
 
 /// Inject `includeThoughts` and `thinkingLevel` into generationConfig.
-fn inject_thinking_config(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn inject_thinking_config(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let reasoning_effort = tool_ctx
         .and_then(|ctx| ctx.generation_params.as_ref())
         .and_then(|gp| gp.reasoning_effort.clone());
 
     // Helper: inject into a thinkingConfig object
-    let inject = |tc: &mut serde_json::Map<String, Value>, changes: &mut Vec<String>, suffix: &str| {
-        if !tc.contains_key("includeThoughts") {
-            tc.insert("includeThoughts".to_string(), Value::Bool(true));
-            changes.push(format!("inject includeThoughts{suffix}"));
-        }
-        if let Some(ref effort) = reasoning_effort {
-            tc.insert("thinkingLevel".to_string(), Value::String(effort.clone()));
-            changes.push(format!("inject thinkingLevel={effort}{suffix}"));
-        }
-    };
+    let inject =
+        |tc: &mut serde_json::Map<String, Value>, changes: &mut Vec<String>, suffix: &str| {
+            if !tc.contains_key("includeThoughts") {
+                tc.insert("includeThoughts".to_string(), Value::Bool(true));
+                changes.push(format!("inject includeThoughts{suffix}"));
+            }
+            if let Some(ref effort) = reasoning_effort {
+                tc.insert("thinkingLevel".to_string(), Value::String(effort.clone()));
+                changes.push(format!("inject thinkingLevel={effort}{suffix}"));
+            }
+        };
 
     if let Some(req) = json.get_mut("request").and_then(|v| v.as_object_mut()) {
-        let gc = req.entry("generationConfig").or_insert_with(|| serde_json::json!({}));
+        let gc = req
+            .entry("generationConfig")
+            .or_insert_with(|| serde_json::json!({}));
         if let Some(gc) = gc.as_object_mut() {
-            let tc = gc.entry("thinkingConfig").or_insert_with(|| serde_json::json!({}));
+            let tc = gc
+                .entry("thinkingConfig")
+                .or_insert_with(|| serde_json::json!({}));
             if let Some(tc) = tc.as_object_mut() {
                 inject(tc, changes, "");
             }
         }
     } else if let Some(o) = json.as_object_mut() {
-        let gc = o.entry("generationConfig").or_insert_with(|| serde_json::json!({}));
+        let gc = o
+            .entry("generationConfig")
+            .or_insert_with(|| serde_json::json!({}));
         if let Some(gc) = gc.as_object_mut() {
-            let tc = gc.entry("thinkingConfig").or_insert_with(|| serde_json::json!({}));
+            let tc = gc
+                .entry("thinkingConfig")
+                .or_insert_with(|| serde_json::json!({}));
             if let Some(tc) = tc.as_object_mut() {
                 inject(tc, changes, " (top-level)");
             }
@@ -531,16 +609,26 @@ fn inject_thinking_config(json: &mut Value, tool_ctx: Option<&ToolContext>, chan
 }
 
 /// Inject client-specified generation parameters (temperature, topP, etc.).
-fn inject_generation_params(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn inject_generation_params(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let gp = match tool_ctx.and_then(|ctx| ctx.generation_params.as_ref()) {
         Some(gp) => gp,
         None => return,
     };
 
     let gc = if let Some(req) = json.get_mut("request").and_then(|v| v.as_object_mut()) {
-        Some(req.entry("generationConfig").or_insert_with(|| serde_json::json!({})))
+        Some(
+            req.entry("generationConfig")
+                .or_insert_with(|| serde_json::json!({})),
+        )
     } else {
-        json.as_object_mut().map(|o| o.entry("generationConfig").or_insert_with(|| serde_json::json!({})))
+        json.as_object_mut().map(|o| {
+            o.entry("generationConfig")
+                .or_insert_with(|| serde_json::json!({}))
+        })
     };
 
     let gc = match gc.and_then(|v| v.as_object_mut()) {
@@ -549,15 +637,42 @@ fn inject_generation_params(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
     };
 
     let mut injected: Vec<String> = Vec::new();
-    if let Some(t) = gp.temperature { gc.insert("temperature".into(), serde_json::json!(t)); injected.push(format!("temperature={t}")); }
-    if let Some(p) = gp.top_p { gc.insert("topP".into(), serde_json::json!(p)); injected.push(format!("topP={p}")); }
-    if let Some(k) = gp.top_k { gc.insert("topK".into(), serde_json::json!(k)); injected.push(format!("topK={k}")); }
-    if let Some(m) = gp.max_output_tokens { gc.insert("maxOutputTokens".into(), serde_json::json!(m)); injected.push(format!("maxOutputTokens={m}")); }
-    if let Some(ref seqs) = gp.stop_sequences { gc.insert("stopSequences".into(), serde_json::json!(seqs)); injected.push(format!("stopSequences({})", seqs.len())); }
-    if let Some(fp) = gp.frequency_penalty { gc.insert("frequencyPenalty".into(), serde_json::json!(fp)); injected.push(format!("frequencyPenalty={fp}")); }
-    if let Some(pp) = gp.presence_penalty { gc.insert("presencePenalty".into(), serde_json::json!(pp)); injected.push(format!("presencePenalty={pp}")); }
-    if let Some(ref mime) = gp.response_mime_type { gc.insert("responseMimeType".into(), serde_json::json!(mime)); injected.push(format!("responseMimeType={mime}")); }
-    if let Some(ref schema) = gp.response_schema { gc.insert("responseSchema".into(), schema.clone()); injected.push("responseSchema=<schema>".to_string()); }
+    if let Some(t) = gp.temperature {
+        gc.insert("temperature".into(), serde_json::json!(t));
+        injected.push(format!("temperature={t}"));
+    }
+    if let Some(p) = gp.top_p {
+        gc.insert("topP".into(), serde_json::json!(p));
+        injected.push(format!("topP={p}"));
+    }
+    if let Some(k) = gp.top_k {
+        gc.insert("topK".into(), serde_json::json!(k));
+        injected.push(format!("topK={k}"));
+    }
+    if let Some(m) = gp.max_output_tokens {
+        gc.insert("maxOutputTokens".into(), serde_json::json!(m));
+        injected.push(format!("maxOutputTokens={m}"));
+    }
+    if let Some(ref seqs) = gp.stop_sequences {
+        gc.insert("stopSequences".into(), serde_json::json!(seqs));
+        injected.push(format!("stopSequences({})", seqs.len()));
+    }
+    if let Some(fp) = gp.frequency_penalty {
+        gc.insert("frequencyPenalty".into(), serde_json::json!(fp));
+        injected.push(format!("frequencyPenalty={fp}"));
+    }
+    if let Some(pp) = gp.presence_penalty {
+        gc.insert("presencePenalty".into(), serde_json::json!(pp));
+        injected.push(format!("presencePenalty={pp}"));
+    }
+    if let Some(ref mime) = gp.response_mime_type {
+        gc.insert("responseMimeType".into(), serde_json::json!(mime));
+        injected.push(format!("responseMimeType={mime}"));
+    }
+    if let Some(ref schema) = gp.response_schema {
+        gc.insert("responseSchema".into(), schema.clone());
+        injected.push("responseSchema=<schema>".to_string());
+    }
 
     if !injected.is_empty() {
         changes.push(format!("inject generationConfig: {}", injected.join(", ")));
@@ -565,23 +680,36 @@ fn inject_generation_params(json: &mut Value, tool_ctx: Option<&ToolContext>, ch
 }
 
 /// Inject a pending image as inlineData into the last user message.
-fn inject_pending_image(json: &mut Value, tool_ctx: Option<&ToolContext>, changes: &mut Vec<String>) {
+fn inject_pending_image(
+    json: &mut Value,
+    tool_ctx: Option<&ToolContext>,
+    changes: &mut Vec<String>,
+) {
     let img = match tool_ctx.and_then(|ctx| ctx.pending_image.as_ref()) {
         Some(img) => img,
         None => return,
     };
-    let contents = match json.pointer_mut("/request/contents").and_then(|v| v.as_array_mut()) {
+    let contents = match json
+        .pointer_mut("/request/contents")
+        .and_then(|v| v.as_array_mut())
+    {
         Some(c) => c,
         None => return,
     };
 
     for msg in contents.iter_mut().rev() {
-        if msg["role"].as_str() != Some("user") { continue; }
+        if msg["role"].as_str() != Some("user") {
+            continue;
+        }
         if let Some(parts) = msg.get_mut("parts").and_then(|v| v.as_array_mut()) {
             parts.push(serde_json::json!({
                 "inlineData": { "mimeType": img.mime_type, "data": img.base64_data }
             }));
-            changes.push(format!("inject image ({}; {} bytes base64)", img.mime_type, img.base64_data.len()));
+            changes.push(format!(
+                "inject image ({}; {} bytes base64)",
+                img.mime_type,
+                img.base64_data.len()
+            ));
             return;
         }
     }
@@ -1049,35 +1177,46 @@ mod tests {
         // [4] model: functionCall(write_file)      (was "Tool call completed")
         // [5] user: functionResponse(write_file)   (injected)
         // [6] user: "[Tool result: write success]" (original LS turn)
-        assert_eq!(contents.len(), 7, "should have 7 turns (5 original + 2 injected)");
+        assert_eq!(
+            contents.len(),
+            7,
+            "should have 7 turns (5 original + 2 injected)"
+        );
 
         // Check round 1: model turn rewritten to functionCall
         assert_eq!(
-            contents[1]["parts"][0]["functionCall"]["name"].as_str().unwrap(),
+            contents[1]["parts"][0]["functionCall"]["name"]
+                .as_str()
+                .unwrap(),
             "read_file"
         );
         assert_eq!(
-            contents[1]["parts"][0]["functionCall"]["args"]["path"].as_str().unwrap(),
+            contents[1]["parts"][0]["functionCall"]["args"]["path"]
+                .as_str()
+                .unwrap(),
             "/foo"
         );
         // Check round 1: functionResponse injected
+        assert_eq!(contents[2]["role"].as_str().unwrap(), "user");
         assert_eq!(
-            contents[2]["role"].as_str().unwrap(),
-            "user"
-        );
-        assert_eq!(
-            contents[2]["parts"][0]["functionResponse"]["name"].as_str().unwrap(),
+            contents[2]["parts"][0]["functionResponse"]["name"]
+                .as_str()
+                .unwrap(),
             "read_file"
         );
 
         // Check round 2: model turn rewritten to functionCall
         assert_eq!(
-            contents[4]["parts"][0]["functionCall"]["name"].as_str().unwrap(),
+            contents[4]["parts"][0]["functionCall"]["name"]
+                .as_str()
+                .unwrap(),
             "write_file"
         );
         // Check round 2: functionResponse injected
         assert_eq!(
-            contents[5]["parts"][0]["functionResponse"]["name"].as_str().unwrap(),
+            contents[5]["parts"][0]["functionResponse"]["name"]
+                .as_str()
+                .unwrap(),
             "write_file"
         );
     }
@@ -1134,13 +1273,21 @@ mod tests {
         let contents = result["request"]["contents"].as_array().unwrap();
 
         // Should still work: model turn rewritten + functionResponse injected
-        assert_eq!(contents.len(), 4, "should have 4 turns (3 original + 1 injected)");
         assert_eq!(
-            contents[1]["parts"][0]["functionCall"]["name"].as_str().unwrap(),
+            contents.len(),
+            4,
+            "should have 4 turns (3 original + 1 injected)"
+        );
+        assert_eq!(
+            contents[1]["parts"][0]["functionCall"]["name"]
+                .as_str()
+                .unwrap(),
             "search"
         );
         assert_eq!(
-            contents[2]["parts"][0]["functionResponse"]["name"].as_str().unwrap(),
+            contents[2]["parts"][0]["functionResponse"]["name"]
+                .as_str()
+                .unwrap(),
             "search"
         );
     }
@@ -1186,7 +1333,10 @@ mod tests {
 
         // No rewriting — same number of turns
         assert_eq!(contents.len(), 2);
-        assert_eq!(contents[1]["parts"][0]["text"].as_str().unwrap(), "Hi there!");
+        assert_eq!(
+            contents[1]["parts"][0]["text"].as_str().unwrap(),
+            "Hi there!"
+        );
     }
 
     #[test]
@@ -1223,20 +1373,18 @@ mod tests {
             generation_params: None,
             pending_image: None,
             pending_user_text: String::new(),
-            tool_rounds: vec![
-                ToolRound {
-                    calls: vec![CapturedFunctionCall {
-                        name: "web_search".to_string(),
-                        args: serde_json::json!({"query": "rust news"}),
-                        thought_signature: None,
-                        captured_at: 0,
-                    }],
-                    results: vec![PendingToolResult {
-                        name: "web_search".to_string(),
-                        result: serde_json::json!({"results": "some results"}),
-                    }],
-                },
-            ],
+            tool_rounds: vec![ToolRound {
+                calls: vec![CapturedFunctionCall {
+                    name: "web_search".to_string(),
+                    args: serde_json::json!({"query": "rust news"}),
+                    thought_signature: None,
+                    captured_at: 0,
+                }],
+                results: vec![PendingToolResult {
+                    name: "web_search".to_string(),
+                    result: serde_json::json!({"results": "some results"}),
+                }],
+            }],
         };
 
         let bytes = serde_json::to_vec(&body).unwrap();
@@ -1251,17 +1399,24 @@ mod tests {
         assert_eq!(contents.len(), 3, "should have 3 turns: user + fc + fr");
 
         assert_eq!(contents[0]["role"].as_str().unwrap(), "user");
-        assert!(contents[0]["parts"][0]["text"].as_str().unwrap().contains("hello"));
+        assert!(contents[0]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("hello"));
 
         assert_eq!(contents[1]["role"].as_str().unwrap(), "model");
         assert_eq!(
-            contents[1]["parts"][0]["functionCall"]["name"].as_str().unwrap(),
+            contents[1]["parts"][0]["functionCall"]["name"]
+                .as_str()
+                .unwrap(),
             "web_search"
         );
 
         assert_eq!(contents[2]["role"].as_str().unwrap(), "user");
         assert_eq!(
-            contents[2]["parts"][0]["functionResponse"]["name"].as_str().unwrap(),
+            contents[2]["parts"][0]["functionResponse"]["name"]
+                .as_str()
+                .unwrap(),
             "web_search"
         );
     }
@@ -1369,7 +1524,8 @@ impl ResponseRewriter {
                     if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(json_str) {
                         if rewrite_function_calls_in_response(&mut json) {
                             if let Ok(new_json) = serde_json::to_string(&json) {
-                                let rewritten = format!("{}data: {}\n", &line[..data_start], new_json);
+                                let rewritten =
+                                    format!("{}data: {}\n", &line[..data_start], new_json);
                                 info!("MITM: rewrote functionCall in response → text placeholder for LS (buffered)");
                                 output.push_str(&rewritten);
                                 continue;
@@ -1404,7 +1560,8 @@ impl ResponseRewriter {
                 if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(json_str) {
                     if rewrite_function_calls_in_response(&mut json) {
                         if let Ok(new_json) = serde_json::to_string(&json) {
-                            let rewritten = format!("{}data: {}", &remaining[..data_start], new_json);
+                            let rewritten =
+                                format!("{}data: {}", &remaining[..data_start], new_json);
                             info!("MITM: rewrote functionCall in flush → text placeholder for LS");
                             return rewritten.into_bytes();
                         }
@@ -1415,4 +1572,3 @@ impl ResponseRewriter {
         remaining.into_bytes()
     }
 }
-

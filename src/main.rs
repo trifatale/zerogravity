@@ -26,10 +26,7 @@ use tracing::{info, warn};
 use mitm::store::MitmStore;
 
 #[derive(Parser)]
-#[command(
-    name = "zerogravity",
-    about = "ZeroGravity — stealth LLM proxy"
-)]
+#[command(name = "zerogravity", about = "ZeroGravity — stealth LLM proxy")]
 struct Cli {
     /// Port to listen on
     #[arg(long, default_value_t = 8741)]

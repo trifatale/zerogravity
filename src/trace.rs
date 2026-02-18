@@ -33,7 +33,13 @@ impl TraceCollector {
     }
 
     /// Start a new trace for an API call. Returns `None` if tracing is disabled.
-    pub fn start(&self, cascade_id: &str, endpoint: &str, model: &str, stream: bool) -> Option<TraceHandle> {
+    pub fn start(
+        &self,
+        cascade_id: &str,
+        endpoint: &str,
+        model: &str,
+        stream: bool,
+    ) -> Option<TraceHandle> {
         if !self.enabled {
             return None;
         }
@@ -205,34 +211,46 @@ impl TraceHandle {
         let date_str = self.started_at_chrono.format("%Y-%m-%d").to_string();
         let time_str = self.started_at_chrono.format("%H-%M-%S%.3f").to_string();
         let cascade_short = &data.cascade_id[..8.min(data.cascade_id.len())];
-        let dir = self.traces_dir.join(&date_str).join(format!("{}_{}", time_str, cascade_short));
+        let dir = self
+            .traces_dir
+            .join(&date_str)
+            .join(format!("{}_{}", time_str, cascade_short));
 
         // Build all file contents while holding lock
         let summary = generate_summary(&data);
         let request_json = serde_json::to_string_pretty(&data.client_request).unwrap_or_default();
         let turns_json = serde_json::to_string_pretty(&data.turns).unwrap_or_default();
 
-        let response_json = if data.usage.is_some() || data.turns.iter().any(|t| t.response.is_some()) {
-            let resp = ResponseFile {
-                usage: data.usage.clone(),
+        let response_json =
+            if data.usage.is_some() || data.turns.iter().any(|t| t.response.is_some()) {
+                let resp = ResponseFile {
+                    usage: data.usage.clone(),
+                };
+                Some(serde_json::to_string_pretty(&resp).unwrap_or_default())
+            } else {
+                None
             };
-            Some(serde_json::to_string_pretty(&resp).unwrap_or_default())
-        } else {
-            None
-        };
 
         let events_json = {
-            let all_events: Vec<_> = data.turns.iter()
+            let all_events: Vec<_> = data
+                .turns
+                .iter()
                 .enumerate()
                 .filter(|(_, t)| !t.events_sent.is_empty())
                 .map(|(i, t)| serde_json::json!({ "turn": i, "events": t.events_sent }))
                 .collect();
-            if all_events.is_empty() { None }
-            else { Some(serde_json::to_string_pretty(&all_events).unwrap_or_default()) }
+            if all_events.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string_pretty(&all_events).unwrap_or_default())
+            }
         };
 
-        let errors_json = if data.errors.is_empty() { None }
-        else { Some(serde_json::to_string_pretty(&data.errors).unwrap_or_default()) };
+        let errors_json = if data.errors.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string_pretty(&data.errors).unwrap_or_default())
+        };
 
         // Build meta.txt for grep
         let meta_txt = format!(
@@ -281,7 +299,10 @@ fn generate_summary(data: &TraceData) -> String {
     let cascade_short = &data.cascade_id[..8.min(data.cascade_id.len())];
 
     // Header
-    s.push_str(&format!("# Trace: {} — {}\n\n", cascade_short, data.endpoint));
+    s.push_str(&format!(
+        "# Trace: {} — {}\n\n",
+        cascade_short, data.endpoint
+    ));
 
     // Overview table
     s.push_str("| Field | Value |\n|-------|-------|\n");
@@ -299,13 +320,24 @@ fn generate_summary(data: &TraceData) -> String {
     // Client request
     s.push_str("## Client Request\n\n");
     if let Some(ref req) = data.client_request {
-        s.push_str(&format!("- **Messages:** {} (user text: {} chars)\n", req.message_count, req.user_text_len));
+        s.push_str(&format!(
+            "- **Messages:** {} (user text: {} chars)\n",
+            req.message_count, req.user_text_len
+        ));
         if !req.user_text_preview.is_empty() {
             s.push_str(&format!("- **Preview:** `{}`\n", req.user_text_preview));
         }
-        s.push_str(&format!("- **Tools:** {} | **Tool rounds:** {}\n", req.tool_count, req.tool_round_count));
-        if req.system_prompt { s.push_str("- **System prompt:** yes\n"); }
-        s.push_str(&format!("- **Image:** {}\n", if req.has_image { "yes" } else { "no" }));
+        s.push_str(&format!(
+            "- **Tools:** {} | **Tool rounds:** {}\n",
+            req.tool_count, req.tool_round_count
+        ));
+        if req.system_prompt {
+            s.push_str("- **System prompt:** yes\n");
+        }
+        s.push_str(&format!(
+            "- **Image:** {}\n",
+            if req.has_image { "yes" } else { "no" }
+        ));
     } else {
         s.push_str("(not recorded)\n");
     }
@@ -318,8 +350,10 @@ fn generate_summary(data: &TraceData) -> String {
 
         // MITM match
         if turn.mitm_matched {
-            s.push_str(&format!("- **MITM matched:** ✓ (gate wait: {}ms)\n",
-                turn.gate_wait_ms.unwrap_or(0)));
+            s.push_str(&format!(
+                "- **MITM matched:** ✓ (gate wait: {}ms)\n",
+                turn.gate_wait_ms.unwrap_or(0)
+            ));
         } else {
             s.push_str("- **MITM matched:** ✗\n");
         }
@@ -340,13 +374,19 @@ fn generate_summary(data: &TraceData) -> String {
 
         // Response
         if let Some(ref resp) = turn.response {
-            s.push_str(&format!("- **Response:** {} chars text, {} chars thinking",
-                resp.text_len, resp.thinking_len));
+            s.push_str(&format!(
+                "- **Response:** {} chars text, {} chars thinking",
+                resp.text_len, resp.thinking_len
+            ));
             if let Some(ref fr) = resp.finish_reason {
                 s.push_str(&format!(", finish_reason={}", fr));
             }
             if !resp.function_calls.is_empty() {
-                let names: Vec<&str> = resp.function_calls.iter().map(|f| f.name.as_str()).collect();
+                let names: Vec<&str> = resp
+                    .function_calls
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect();
                 s.push_str(&format!(", tool_calls=[{}]", names.join(", ")));
             }
             if resp.grounding {
@@ -360,9 +400,11 @@ fn generate_summary(data: &TraceData) -> String {
 
         // Events
         if !turn.events_sent.is_empty() {
-            s.push_str(&format!("- **Events:** {} sent ({})\n",
+            s.push_str(&format!(
+                "- **Events:** {} sent ({})\n",
                 turn.events_sent.len(),
-                turn.events_sent.join(", ")));
+                turn.events_sent.join(", ")
+            ));
         }
 
         // Handler action
@@ -380,7 +422,7 @@ fn generate_summary(data: &TraceData) -> String {
     // Usage
     if let Some(ref u) = data.usage {
         s.push_str("## Usage\n\n");
-        s.push_str(&format!("| Metric | Tokens |\n|--------|--------|\n"));
+        s.push_str("| Metric | Tokens |\n|--------|--------|\n");
         s.push_str(&format!("| Input | {} |\n", u.input_tokens));
         s.push_str(&format!("| Output | {} |\n", u.output_tokens));
         if u.thinking_tokens > 0 {

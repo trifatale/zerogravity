@@ -1,10 +1,12 @@
 //! StandaloneLS — process lifecycle (spawn, wait, kill).
 
-use super::discovery::{cleanup_orphaned_ls, find_free_port, find_ls_pid_for_user, read_oauth_from_state_db};
+use super::discovery::{
+    cleanup_orphaned_ls, find_free_port, find_ls_pid_for_user, read_oauth_from_state_db,
+};
 use super::stub::stub_handle_connection;
 use super::{build_dns_redirect_so, paths, MainLSConfig, StandaloneMitmConfig};
-use crate::platform;
 use crate::constants;
+use crate::platform;
 use crate::proto;
 use std::io::Write;
 use std::net::TcpListener;
@@ -245,8 +247,7 @@ impl StandaloneLS {
             // Write to /tmp — accessible by zerogravity-ls user
             // (user's ~/.config/ is not traversable by other UIDs)
             let combined_ca_path = format!("{}/mitm-ca.pem", data_dir);
-            let system_ca =
-                std::fs::read_to_string(&p.ca_cert_path).unwrap_or_default();
+            let system_ca = std::fs::read_to_string(&p.ca_cert_path).unwrap_or_default();
             let mitm_ca = std::fs::read_to_string(&mitm.ca_cert_path)
                 .map_err(|e| format!("Failed to read MITM CA cert: {e}"))?;
             std::fs::write(&combined_ca_path, format!("{system_ca}\n{mitm_ca}"))
@@ -431,7 +432,14 @@ impl StandaloneLS {
                 info!(pid, "Killing LS process via sudo -u {}", ls_user);
                 // Run kill AS the zerogravity-ls user (same UID can signal)
                 let ok = std::process::Command::new("sudo")
-                    .args(["-n", "-u", ls_user.as_str(), "kill", "-TERM", &pid.to_string()])
+                    .args([
+                        "-n",
+                        "-u",
+                        ls_user.as_str(),
+                        "kill",
+                        "-TERM",
+                        &pid.to_string(),
+                    ])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
@@ -442,7 +450,14 @@ impl StandaloneLS {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     // Force kill if still alive
                     let _ = std::process::Command::new("sudo")
-                        .args(["-n", "-u", ls_user.as_str(), "kill", "-KILL", &pid.to_string()])
+                        .args([
+                            "-n",
+                            "-u",
+                            ls_user.as_str(),
+                            "kill",
+                            "-KILL",
+                            &pid.to_string(),
+                        ])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();

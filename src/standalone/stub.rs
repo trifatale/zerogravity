@@ -89,11 +89,7 @@ fn handle_subscribe_stream(
 ) {
     // Parse the request body to extract the topic name.
     // Connect envelope: [flag(1)] [len(4)] [proto(N)]
-    let proto_body = if body.len() > 5 {
-        &body[5..]
-    } else {
-        &body[..]
-    };
+    let proto_body = if body.len() > 5 { &body[5..] } else { body };
 
     // SubscribeToUnifiedStateSyncTopicRequest { string topic = 1; }
     let mut topic_name = String::new();
@@ -150,12 +146,11 @@ fn handle_subscribe_stream(
 
     let initial_env = make_envelope(&initial_proto);
 
-    let header = format!(
-        "HTTP/1.1 200 OK\r\n\
+    let header = "HTTP/1.1 200 OK\r\n\
          Content-Type: application/connect+proto\r\n\
          Transfer-Encoding: chunked\r\n\
          \r\n"
-    );
+        .to_string();
     if writer.write_all(header.as_bytes()).is_err() {
         return;
     }

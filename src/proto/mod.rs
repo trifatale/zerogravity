@@ -11,8 +11,6 @@
 
 pub mod wire;
 
-
-
 use crate::constants::{client_version, CLIENT_NAME};
 
 // ─── Wire primitives ────────────────────────────────────────────────────────

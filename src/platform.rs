@@ -52,10 +52,10 @@ impl Platform {
         let home = home_dir();
         let config_dir = env_or("ZEROGRAVITY_CONFIG_DIR", || default_config_dir(&home));
 
-        let ls_binary_path = env_or("ZEROGRAVITY_LS_PATH", || default_ls_binary_path());
-        let app_root = env_or("ZEROGRAVITY_APP_ROOT", || default_app_root());
-        let data_dir = env_or("ZEROGRAVITY_DATA_DIR", || default_data_dir());
-        let ca_cert_path = env_or("SSL_CERT_FILE", || default_ca_cert_path());
+        let ls_binary_path = env_or("ZEROGRAVITY_LS_PATH", default_ls_binary_path);
+        let app_root = env_or("ZEROGRAVITY_APP_ROOT", default_app_root);
+        let data_dir = env_or("ZEROGRAVITY_DATA_DIR", default_data_dir);
+        let ca_cert_path = env_or("SSL_CERT_FILE", default_ca_cert_path);
         let ls_user = env_or("ZEROGRAVITY_LS_USER", || "zerogravity-ls".into());
         let state_db_path = env_or("ZEROGRAVITY_STATE_DB", || default_state_db_path(&home));
         let dns_redirect_so_path = format!("{}/dns-redirect.so", &data_dir);
@@ -120,7 +120,8 @@ fn default_ls_binary_path() -> String {
 
 #[cfg(target_os = "windows")]
 fn default_ls_binary_path() -> String {
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\Users\\Default\\AppData\\Local".into());
+    let local = std::env::var("LOCALAPPDATA")
+        .unwrap_or_else(|_| "C:\\Users\\Default\\AppData\\Local".into());
     format!("{local}\\Programs\\Antigravity\\resources\\app\\extensions\\antigravity\\bin\\language_server_windows_x64.exe")
 }
 
@@ -143,7 +144,8 @@ fn default_app_root() -> String {
 
 #[cfg(target_os = "windows")]
 fn default_app_root() -> String {
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\Users\\Default\\AppData\\Local".into());
+    let local = std::env::var("LOCALAPPDATA")
+        .unwrap_or_else(|_| "C:\\Users\\Default\\AppData\\Local".into());
     format!("{local}\\Programs\\Antigravity\\resources\\app")
 }
 
@@ -175,7 +177,8 @@ fn default_config_dir(home: &str) -> String {
     }
     #[cfg(target_os = "windows")]
     {
-        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| format!("{home}\\AppData\\Roaming"));
+        let appdata =
+            std::env::var("APPDATA").unwrap_or_else(|_| format!("{home}\\AppData\\Roaming"));
         format!("{appdata}\\zerogravity")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -221,7 +224,8 @@ fn default_state_db_path(home: &str) -> String {
     }
     #[cfg(target_os = "windows")]
     {
-        let appdata = std::env::var("APPDATA").unwrap_or_else(|_| format!("{home}\\AppData\\Roaming"));
+        let appdata =
+            std::env::var("APPDATA").unwrap_or_else(|_| format!("{home}\\AppData\\Roaming"));
         format!("{appdata}\\Antigravity\\User\\globalStorage\\state.vscdb")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -234,13 +238,21 @@ fn default_state_db_path(home: &str) -> String {
 
 fn default_os_name() -> &'static str {
     #[cfg(target_os = "linux")]
-    { "Linux" }
+    {
+        "Linux"
+    }
     #[cfg(target_os = "macos")]
-    { "macOS" }
+    {
+        "macOS"
+    }
     #[cfg(target_os = "windows")]
-    { "Windows" }
+    {
+        "Windows"
+    }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    { "Unknown" }
+    {
+        "Unknown"
+    }
 }
 
 // ── Platform queries ──

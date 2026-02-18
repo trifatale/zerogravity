@@ -176,7 +176,14 @@ pub(super) fn cleanup_orphaned_ls() {
     // and the sudoers rule allows ALL commands as antigravity-ls.
     for pid in &pids {
         let ok = Command::new("sudo")
-            .args(["-n", "-u", ls_user.as_str(), "kill", "-TERM", &pid.to_string()])
+            .args([
+                "-n",
+                "-u",
+                ls_user.as_str(),
+                "kill",
+                "-TERM",
+                &pid.to_string(),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -209,7 +216,14 @@ pub(super) fn cleanup_orphaned_ls() {
         info!("Orphaned LS still alive, force killing");
         for pid in &pids {
             let _ = Command::new("sudo")
-                .args(["-n", "-u", ls_user.as_str(), "kill", "-KILL", &pid.to_string()])
+                .args([
+                    "-n",
+                    "-u",
+                    ls_user.as_str(),
+                    "kill",
+                    "-KILL",
+                    &pid.to_string(),
+                ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -225,7 +239,10 @@ pub(super) fn cleanup_orphaned_ls() {
 
         if still_alive {
             eprintln!("\n  \x1b[1;31m⚠ Cannot kill orphaned LS process\x1b[0m");
-            eprintln!("  Run: \x1b[1msudo pkill -u {} -f language_server\x1b[0m\n", ls_user);
+            eprintln!(
+                "  Run: \x1b[1msudo pkill -u {} -f language_server\x1b[0m\n",
+                ls_user
+            );
         }
     } else {
         info!("Orphaned LS processes cleaned up");

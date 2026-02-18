@@ -51,7 +51,10 @@ static STATIC_HEADERS: LazyLock<HeaderMap> = LazyLock::new(|| {
     h.insert(HeaderName::from_static("sec-ch-ua-mobile"), hv("?0"));
     h.insert(
         HeaderName::from_static("sec-ch-ua-platform"),
-        hv(&format!("\"{}\"", crate::platform::Platform::detect().os_name)),
+        hv(&format!(
+            "\"{}\"",
+            crate::platform::Platform::detect().os_name
+        )),
     );
     h.insert("Sec-Fetch-Dest", hv("empty"));
     h.insert("Sec-Fetch-Mode", hv("cors"));
@@ -501,10 +504,7 @@ fn discover() -> Result<BackendInner, String> {
     // Try to find the real LS binary first (when MITM wrapper is installed,
     // the wrapper is a shell script, while the real binary has .real suffix)
     let pid_output = Command::new("sh")
-        .args([
-            "-c",
-            "pgrep -f 'language_server.*\\.real' | head -1",
-        ])
+        .args(["-c", "pgrep -f 'language_server.*\\.real' | head -1"])
         .output()
         .map_err(|e| format!("pgrep failed: {e}"))?;
 

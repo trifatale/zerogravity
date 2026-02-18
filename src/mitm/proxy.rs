@@ -503,12 +503,17 @@ async fn handle_http_over_tls(
                 let tool_ctx = if let Some(ctx) = request_ctx.take() {
                     // Turn 0: cache context for subsequent turns
                     if let Some(ref cid) = effective_cascade {
-                        store.cache_cascade(cid, super::store::CascadeCache {
-                            user_text: ctx.pending_user_text.clone(),
-                            tools: ctx.tools.clone(),
-                            tool_config: ctx.tool_config.clone(),
-                            generation_params: ctx.generation_params.clone(),
-                        }).await;
+                        store
+                            .cache_cascade(
+                                cid,
+                                super::store::CascadeCache {
+                                    user_text: ctx.pending_user_text.clone(),
+                                    tools: ctx.tools.clone(),
+                                    tool_config: ctx.tool_config.clone(),
+                                    generation_params: ctx.generation_params.clone(),
+                                },
+                            )
+                            .await;
                     }
                     Some(super::modify::ToolContext {
                         pending_user_text: ctx.pending_user_text,
@@ -654,7 +659,8 @@ async fn handle_http_over_tls(
                                     is_streaming_response = true;
                                     // Lazily initialize the response rewriter for SSE streams
                                     if modify_requests {
-                                        response_rewriter = Some(super::modify::ResponseRewriter::new());
+                                        response_rewriter =
+                                            Some(super::modify::ResponseRewriter::new());
                                     }
                                 }
                             }
@@ -692,7 +698,7 @@ async fn handle_http_over_tls(
                     headers_parsed = true;
 
                     // Capture upstream errors for forwarding to client
-                    let http_status = resp.code.unwrap_or(0) as u16;
+                    let http_status = resp.code.unwrap_or(0);
                     if http_status >= 400 {
                         let body_str = String::from_utf8_lossy(&header_buf[hdr_end..]).to_string();
                         warn!(domain, status = http_status, body = %body_str, "MITM: upstream error response");
@@ -723,7 +729,9 @@ async fn handle_http_over_tls(
                         };
                         // Send through channel if available
                         if let Some(ref tx) = event_tx {
-                            let _ = tx.send(super::store::MitmEvent::UpstreamError(upstream_err)).await;
+                            let _ = tx
+                                .send(super::store::MitmEvent::UpstreamError(upstream_err))
+                                .await;
                         } else {
                             warn!("MITM: upstream error but no channel to forward it");
                         }
@@ -736,7 +744,13 @@ async fn handle_http_over_tls(
                     if is_streaming_response && hdr_end < header_buf.len() {
                         let body = String::from_utf8_lossy(&header_buf[hdr_end..]);
                         parse_streaming_chunk(&body, &mut streaming_acc);
-                        dispatch_stream_events(&mut streaming_acc, &event_tx, &store, cascade_hint.as_deref()).await;
+                        dispatch_stream_events(
+                            &mut streaming_acc,
+                            &event_tx,
+                            &store,
+                            cascade_hint.as_deref(),
+                        )
+                        .await;
                     }
 
                     // Forward to client — rewrite function calls if custom tools are injected
@@ -771,7 +785,13 @@ async fn handle_http_over_tls(
             if is_streaming_response {
                 let s = String::from_utf8_lossy(chunk);
                 parse_streaming_chunk(&s, &mut streaming_acc);
-                dispatch_stream_events(&mut streaming_acc, &event_tx, &store, cascade_hint.as_deref()).await;
+                dispatch_stream_events(
+                    &mut streaming_acc,
+                    &event_tx,
+                    &store,
+                    cascade_hint.as_deref(),
+                )
+                .await;
             }
 
             // Forward chunk to client (LS) — rewrite function calls if custom tools
@@ -787,7 +807,6 @@ async fn handle_http_over_tls(
                 }
             }
             response_body_buf.extend_from_slice(chunk);
-
 
             if let Some(cl) = response_content_length {
                 if response_body_buf.len() >= cl {
@@ -934,7 +953,10 @@ async fn resolve_upstream(domain: &str) -> String {
         .await
     {
         let out = String::from_utf8_lossy(&output.stdout);
-        if let Some(ip) = out.lines().find(|l| l.parse::<std::net::Ipv4Addr>().is_ok()) {
+        if let Some(ip) = out
+            .lines()
+            .find(|l| l.parse::<std::net::Ipv4Addr>().is_ok())
+        {
             return format!("{ip}:443");
         }
     }
@@ -967,19 +989,31 @@ async fn dispatch_stream_events(
     if let Some(ref tx) = event_tx {
         if !acc.function_calls.is_empty() {
             let calls: Vec<_> = acc.function_calls.drain(..).collect();
-            store.record_function_call(cascade_hint, calls[0].clone()).await;
+            store
+                .record_function_call(cascade_hint, calls[0].clone())
+                .await;
             info!("MITM: sending {} function call(s) via channel", calls.len());
             let _ = tx.send(super::store::MitmEvent::FunctionCall(calls)).await;
         }
         if !acc.thinking_text.is_empty() {
-            let _ = tx.send(super::store::MitmEvent::ThinkingDelta(acc.thinking_text.clone())).await;
+            let _ = tx
+                .send(super::store::MitmEvent::ThinkingDelta(
+                    acc.thinking_text.clone(),
+                ))
+                .await;
         }
         if !acc.response_text.is_empty() {
-            let _ = tx.send(super::store::MitmEvent::TextDelta(acc.response_text.clone())).await;
+            let _ = tx
+                .send(super::store::MitmEvent::TextDelta(
+                    acc.response_text.clone(),
+                ))
+                .await;
         }
         if let Some(ref gm) = acc.grounding_metadata {
             store.set_grounding(gm.clone()).await;
-            let _ = tx.send(super::store::MitmEvent::Grounding(gm.clone())).await;
+            let _ = tx
+                .send(super::store::MitmEvent::Grounding(gm.clone()))
+                .await;
         }
         if acc.is_complete {
             // Send usage BEFORE ResponseComplete so handlers have it when processing completion
@@ -995,7 +1029,11 @@ async fn dispatch_stream_events(
                     response_output_tokens: 0,
                     model: acc.model.clone(),
                     stop_reason: acc.stop_reason.clone(),
-                    api_provider: acc.api_provider.clone().unwrap_or_else(|| "unknown".to_string()).into(),
+                    api_provider: acc
+                        .api_provider
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string())
+                        .into(),
                     grpc_method: None,
                     captured_at: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1003,7 +1041,9 @@ async fn dispatch_stream_events(
                         .as_secs(),
                     thinking_signature: acc.thinking_signature.clone(),
                 };
-                let _ = tx.send(super::store::MitmEvent::Usage(usage_snapshot)).await;
+                let _ = tx
+                    .send(super::store::MitmEvent::Usage(usage_snapshot))
+                    .await;
             }
             info!(
                 response_text_len = acc.response_text.len(),
