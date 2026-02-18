@@ -38,12 +38,7 @@ pub fn parse_streaming_chunk(chunk: &str, accumulator: &mut StreamingAccumulator
 
     // Extract and process all complete lines (terminated by \n).
     // Leave any trailing partial line in the buffer for the next read.
-    loop {
-        let pos = match accumulator.pending_data.find('\n') {
-            Some(p) => p,
-            None => break,
-        };
-
+    while let Some(pos) = accumulator.pending_data.find('\n') {
         let line = accumulator.pending_data[..pos]
             .trim_end_matches('\r')
             .to_string();

@@ -28,6 +28,7 @@ impl TraceCollector {
     }
 
     /// Whether tracing is enabled.
+    #[allow(dead_code)]
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -141,6 +142,7 @@ impl TraceHandle {
     }
 
     /// Record MITM modify summary for a turn.
+    #[allow(dead_code)]
     pub async fn record_modify(&self, turn: usize, summary: String, original: u64, modified: u64) {
         let mut data = self.inner.lock().await;
         if let Some(t) = data.turns.get_mut(turn) {
@@ -150,6 +152,7 @@ impl TraceHandle {
     }
 
     /// Record upstream wait time.
+    #[allow(dead_code)]
     pub async fn record_upstream_wait(&self, turn: usize, wait_ms: u64) {
         let mut data = self.inner.lock().await;
         if let Some(t) = data.turns.get_mut(turn) {
@@ -166,6 +169,7 @@ impl TraceHandle {
     }
 
     /// Record an event sent via channel.
+    #[allow(dead_code)]
     pub async fn record_event(&self, turn: usize, event_name: &str) {
         let mut data = self.inner.lock().await;
         if let Some(t) = data.turns.get_mut(turn) {
@@ -174,6 +178,7 @@ impl TraceHandle {
     }
 
     /// Record the handler action for a turn.
+    #[allow(dead_code)]
     pub async fn record_action(&self, turn: usize, action: &str) {
         let mut data = self.inner.lock().await;
         if let Some(t) = data.turns.get_mut(turn) {

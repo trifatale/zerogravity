@@ -962,7 +962,7 @@ async fn resolve_upstream(domain: &str) -> String {
     }
 
     // 2. Try cached IPs file
-    if let Ok(contents) = tokio::fs::read_to_string("/tmp/antigravity-mitm-real-ips").await {
+    if let Ok(contents) = tokio::fs::read_to_string("/tmp/zerogravity-real-ips").await {
         for line in contents.lines() {
             if let Some((d, ip)) = line.split_once('=') {
                 if d == domain {

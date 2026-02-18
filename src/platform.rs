@@ -257,6 +257,7 @@ fn default_os_name() -> &'static str {
 
 // ── Platform queries ──
 
+#[allow(dead_code)]
 /// Returns true if running on Linux.
 pub fn is_linux() -> bool {
     cfg!(target_os = "linux")
