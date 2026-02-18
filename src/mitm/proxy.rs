@@ -368,20 +368,11 @@ async fn handle_http_over_tls(
 ) -> Result<(), String> {
     let mut tmp = vec![0u8; 32768];
 
-    // Build upstream TLS connector once for this connection
-    let mut root_store = rustls::RootCertStore::empty();
-    let native_certs = rustls_native_certs::load_native_certs();
-    for cert in native_certs.certs {
-        let _ = root_store.add(cert);
-    }
-    let upstream_config = Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth(),
-    );
+    // Build upstream TLS connector matching Go's crypto/tls fingerprint
+    let upstream_connector = super::tls::build_go_tls_connector(None);
 
     // Reusable upstream connection — created lazily, reconnected if stale
-    let mut upstream: Option<tokio_rustls::client::TlsStream<TcpStream>> = None;
+    let mut upstream: Option<tokio_boring2::SslStream<TcpStream>> = None;
 
     // Keep-alive loop: handle multiple requests on this connection
     loop {
@@ -575,7 +566,7 @@ async fn handle_http_over_tls(
         let conn = match upstream.as_mut() {
             Some(c) => c,
             None => {
-                let c = connect_upstream(domain, &upstream_config).await?;
+                let c = connect_upstream(domain, &upstream_connector).await?;
                 upstream.insert(c)
             }
         };
@@ -583,7 +574,7 @@ async fn handle_http_over_tls(
         // Forward the request — if write fails, reconnect and retry once
         if let Err(e) = conn.write_all(&request_buf).await {
             debug!(domain, error = %e, "MITM: upstream write failed, reconnecting");
-            let c = connect_upstream(domain, &upstream_config).await?;
+            let c = connect_upstream(domain, &upstream_connector).await?;
             let conn = upstream.insert(c);
             conn.write_all(&request_buf)
                 .await
@@ -905,15 +896,15 @@ async fn read_full_request(
 
 /// Connect (or reconnect) to the real upstream via TLS.
 ///
+/// Uses BoringSSL configured to match Go's `crypto/tls` fingerprint.
 /// Bypasses /etc/hosts by resolving via direct DNS query (dig @8.8.8.8),
 /// then falls back to cached IPs file, then to normal system resolution.
 async fn connect_upstream(
     domain: &str,
-    config: &Arc<rustls::ClientConfig>,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
-    let connector = tokio_rustls::TlsConnector::from(config.clone());
+    connector: &boring2::ssl::SslConnector,
+) -> Result<tokio_boring2::SslStream<TcpStream>, String> {
     let addr = resolve_upstream(domain).await;
-    info!(domain, addr = %addr, "MITM: connecting upstream");
+    info!(domain, addr = %addr, "MITM: connecting upstream (BoringSSL)");
 
     let tcp = match tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -926,20 +917,26 @@ async fn connect_upstream(
         Err(_) => return Err(format!("Connect to upstream {domain} ({addr}): timed out")),
     };
 
-    let server_name = rustls::pki_types::ServerName::try_from(domain.to_string())
-        .map_err(|e| format!("Invalid server name: {e}"))?;
+    let ssl = connector
+        .configure()
+        .map_err(|e| format!("SSL configure: {e}"))?
+        .into_ssl(domain)
+        .map_err(|e| format!("SSL into_ssl: {e}"))?;
+
+    let mut stream = tokio_boring2::SslStream::new(ssl, tcp)
+        .map_err(|e| format!("SslStream::new for {domain}: {e}"))?;
 
     match tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        connector.connect(server_name, tcp),
+        std::pin::Pin::new(&mut stream).connect(),
     )
     .await
     {
-        Ok(Ok(s)) => {
-            info!(domain, "MITM: upstream TLS connected ✓");
-            Ok(s)
+        Ok(Ok(())) => {
+            info!(domain, "MITM: upstream TLS connected ✓ (BoringSSL)");
+            Ok(stream)
         }
-        Ok(Err(e)) => Err(format!("TLS connect to upstream {domain}: {e}")),
+        Ok(Err(e)) => Err(format!("TLS handshake to upstream {domain}: {e}")),
         Err(_) => Err(format!("TLS connect to upstream {domain}: timed out")),
     }
 }

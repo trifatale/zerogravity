@@ -42,15 +42,15 @@ use tracing::{debug, info, trace, warn};
 /// We mirror this by maintaining a single upstream connection per domain.
 struct UpstreamPool {
     domain: String,
-    tls_config: Arc<rustls::ClientConfig>,
+    tls_connector: boring2::ssl::SslConnector,
     sender: Mutex<Option<hyper::client::conn::http2::SendRequest<Full<Bytes>>>>,
 }
 
 impl UpstreamPool {
-    fn new(domain: String, tls_config: Arc<rustls::ClientConfig>) -> Self {
+    fn new(domain: String, tls_connector: boring2::ssl::SslConnector) -> Self {
         Self {
             domain,
-            tls_config,
+            tls_connector,
             sender: Mutex::new(None),
         }
     }
@@ -82,17 +82,29 @@ impl UpstreamPool {
             .await
             .map_err(|e| format!("upstream TCP connect to {} failed: {e}", self.domain))?;
 
-        let connector = tokio_rustls::TlsConnector::from(self.tls_config.clone());
-        let server_name = rustls::pki_types::ServerName::try_from(self.domain.clone())
-            .map_err(|e| format!("invalid domain {}: {e}", self.domain))?;
+        let ssl = self
+            .tls_connector
+            .configure()
+            .map_err(|e| format!("SSL configure: {e}"))?
+            .into_ssl(&self.domain)
+            .map_err(|e| format!("SSL into_ssl: {e}"))?;
 
-        let upstream_tls = connector
-            .connect(server_name, upstream_tcp)
-            .await
+        let mut upstream_tls = tokio_boring2::SslStream::new(ssl, upstream_tcp)
             .map_err(|e| format!("upstream TLS to {} failed: {e}", self.domain))?;
 
+        std::pin::Pin::new(&mut upstream_tls)
+            .connect()
+            .await
+            .map_err(|e| format!("TLS handshake to {} failed: {e}", self.domain))?;
+
         let upstream_io = TokioIo::new(upstream_tls);
+        // Configure HTTP/2 SETTINGS to match Go's net/http2 defaults
+        // Source: golang.org/x/net/http2/transport.go
         let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .initial_stream_window_size(4 << 20) // 4MB  (Go: transportDefaultStreamFlow)
+            .initial_connection_window_size(1 << 30) // 1GB  (Go: transportDefaultConnFlow)
+            .max_header_list_size(10 * 1024 * 1024) // 10MB (Go: defaultMaxHeaderListSize)
+            .adaptive_window(false) // Go doesn't use adaptive windowing
             .handshake(upstream_io)
             .await
             .map_err(|e| format!("upstream h2 handshake to {} failed: {e}", self.domain))?;
@@ -140,22 +152,11 @@ where
 {
     info!(domain = %domain, "MITM H2: handling HTTP/2 connection");
 
-    // Build TLS config for upstream connections
-    let mut root_store = rustls::RootCertStore::empty();
-    let native_certs = rustls_native_certs::load_native_certs();
-    for cert in native_certs.certs {
-        let _ = root_store.add(cert);
-    }
-    let mut upstream_tls_config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    upstream_tls_config.alpn_protocols = vec![b"h2".to_vec()];
+    // Build upstream TLS connector matching Go's crypto/tls fingerprint (with ALPN h2)
+    let upstream_connector = super::tls::build_go_tls_connector(Some(&[b"h2"]));
 
     // Shared upstream connection pool (single connection, multiplexed)
-    let pool = Arc::new(UpstreamPool::new(
-        domain.clone(),
-        Arc::new(upstream_tls_config),
-    ));
+    let pool = Arc::new(UpstreamPool::new(domain.clone(), upstream_connector));
 
     let io = TokioIo::new(tls_stream);
     let domain = Arc::new(domain);

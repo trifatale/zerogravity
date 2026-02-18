@@ -325,9 +325,7 @@ fn svc_stop() -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("pkill")
-            .args(["-f", "zerogravity"])
-            .status();
+        let _ = Command::new("pkill").args(["-f", "zerogravity"]).status();
     }
     true
 }
@@ -517,9 +515,8 @@ fn do_test(msg: &str) {
         .replace('\n', "\\n")
         .replace('\r', "\\r")
         .replace('\t', "\\t");
-    let body = format!(
-        r#"{{"model":"gemini-3-flash","input":"{escaped}","stream":false,"timeout":30}}"#
-    );
+    let body =
+        format!(r#"{{"model":"gemini-3-flash","input":"{escaped}","stream":false,"timeout":30}}"#);
     match curl_post("/v1/responses", &body) {
         Some(json) => jq_print(&json),
         None => {
