@@ -1,4 +1,4 @@
-# Antigravity Proxy
+# ZeroGravity
 
 OpenAI-compatible proxy that intercepts and relays requests to Google's Antigravity language server, impersonating the real Electron webview.
 

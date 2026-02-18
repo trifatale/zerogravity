@@ -115,7 +115,7 @@ impl MitmCa {
 
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "Antigravity MITM CA");
-        dn.push(DnType::OrganizationName, "Antigravity Proxy");
+        dn.push(DnType::OrganizationName, "ZeroGravity");
         params.distinguished_name = dn;
 
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
