@@ -7,3 +7,7 @@
 !README.txt
 test_output.json
 captured-request-*.json
+
+# Agent artifacts
+.gemini/plans/
+KNOWN_ISSUES.md
