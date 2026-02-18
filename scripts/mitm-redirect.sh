@@ -25,7 +25,7 @@ set -euo pipefail
 
 MITM_PORT="${2:-8742}"
 LS_USER="zerogravity-ls"
-DATA_DIR="/tmp/antigravity-standalone"
+DATA_DIR="/tmp/zerogravity-standalone"
 LS_BINARY="/usr/share/antigravity/resources/app/extensions/antigravity/bin/language_server_linux_x64"
 SUDOERS_FILE="/etc/sudoers.d/zerogravity-ls"
 

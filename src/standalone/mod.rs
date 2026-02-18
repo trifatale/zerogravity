@@ -15,6 +15,7 @@ use tracing::info;
 use uuid::Uuid;
 
 // Re-export public API
+pub use discovery::read_oauth_from_state_db;
 pub use spawn::StandaloneLS;
 
 /// Source for the DNS redirect preload library (compiled at runtime, Linux only).

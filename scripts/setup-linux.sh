@@ -7,6 +7,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
+# ── 0. Dependency check ──
+MISSING=()
+for cmd in cargo curl jq gcc sudo iptables; do
+    command -v "$cmd" &>/dev/null || MISSING+=("$cmd")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+    echo "✗ Missing dependencies: ${MISSING[*]}"
+    echo "  Install them first, then re-run this script."
+    exit 1
+fi
+
 # ── 1. System user for UID isolation ──
 echo "→ Creating zerogravity-ls system user…"
 if id -u zerogravity-ls &>/dev/null; then

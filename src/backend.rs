@@ -137,7 +137,7 @@ impl Backend {
 
     /// Get current OAuth token.
     ///
-    /// Priority: token file > env var > cached value.
+    /// Priority: token file > env var > state.vscdb > cached value.
     /// Uses async I/O for file reads. Single write-lock acquisition
     /// eliminates the TOCTOU race of read-check-then-write.
     pub async fn oauth_token(&self) -> String {
@@ -165,6 +165,22 @@ impl Backend {
                     guard.oauth_token = env_token.clone();
                 }
                 return env_token;
+            }
+        }
+
+        // Then state.vscdb (blocking I/O — run on spawn_blocking)
+        if let Ok(Some(token)) = tokio::task::spawn_blocking(|| {
+            crate::standalone::read_oauth_from_state_db().map(|(t, _)| t)
+        })
+        .await
+        {
+            if !token.is_empty() && token.starts_with("ya29.") {
+                let mut guard = self.inner.write().await;
+                if guard.oauth_token != token {
+                    info!("Token updated from state.vscdb");
+                    guard.oauth_token = token.clone();
+                }
+                return token;
             }
         }
 
@@ -615,6 +631,12 @@ fn discover() -> Result<BackendInner, String> {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            // Fallback: read from Antigravity's state.vscdb
+            crate::standalone::read_oauth_from_state_db()
+                .map(|(token, _)| token)
+                .filter(|t| !t.is_empty() && t.starts_with("ya29."))
         })
         .unwrap_or_default();
 

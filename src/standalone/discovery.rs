@@ -254,7 +254,7 @@ pub(super) fn cleanup_orphaned_ls() {
 /// The DB stores the exact Topic proto bytes under key `antigravityUnifiedStateSync.oauthToken`.
 /// This includes access_token + refresh_token + expiry, allowing the LS to auto-refresh.
 /// Returns (access_token, topic_proto_bytes) or None if unavailable.
-pub(super) fn read_oauth_from_state_db() -> Option<(String, Vec<u8>)> {
+pub fn read_oauth_from_state_db() -> Option<(String, Vec<u8>)> {
     use base64::Engine;
 
     let db_path = paths().state_db_path;

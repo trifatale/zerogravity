@@ -113,16 +113,31 @@ async fn main() {
         Err(_) => {
             // Port in use — try to kill whatever's holding it
             eprintln!("  Port {} in use, killing stale process...", cli.port);
-            let _ = std::process::Command::new("sh")
-                .args([
-                    "-c",
-                    &format!("kill $(lsof -ti:{}) 2>/dev/null; sleep 0.3", cli.port),
-                ])
-                .status();
-            // Also kill any leftover standalone LS processes
-            let _ = std::process::Command::new("pkill")
-                .args(["-f", "language_server.*antigravity-standalone"])
-                .status();
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("sh")
+                    .args([
+                        "-c",
+                        &format!("kill $(lsof -ti:{}) 2>/dev/null; sleep 0.3", cli.port),
+                    ])
+                    .status();
+                let _ = std::process::Command::new("pkill")
+                    .args(["-f", "language_server.*antigravity-standalone"])
+                    .status();
+            }
+            #[cfg(windows)]
+            {
+                // Windows: find PID via netstat and kill it
+                let _ = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        &format!(
+                            "for /f \"tokens=5\" %a in ('netstat -aon ^| findstr :{} ^| findstr LISTENING') do taskkill /PID %a /F",
+                            cli.port
+                        ),
+                    ])
+                    .status();
+            }
             // Retry once
             match tokio::net::TcpListener::bind(&addr).await {
                 Ok(l) => l,

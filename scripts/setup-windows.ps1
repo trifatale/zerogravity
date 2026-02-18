@@ -4,7 +4,7 @@
 # Run as: powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
 
 $ErrorActionPreference = "Stop"
-$ProjectDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$ProjectDir = Split-Path -Parent $PSScriptRoot
 if (-not $ProjectDir) { $ProjectDir = (Get-Location).Path }
 
 # ── 1. Config directory ──
