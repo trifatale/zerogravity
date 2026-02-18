@@ -154,7 +154,7 @@ impl Backend {
         }
 
         // Then env var
-        if let Ok(env_token) = std::env::var("ANTIGRAVITY_OAUTH_TOKEN") {
+        if let Ok(env_token) = std::env::var("ZEROGRAVITY_TOKEN") {
             if !env_token.is_empty() {
                 let mut guard = self.inner.write().await;
                 if guard.oauth_token != env_token {
@@ -607,12 +607,12 @@ fn discover() -> Result<BackendInner, String> {
         https_port = "3100".to_string();
     }
 
-    let oauth_token = std::env::var("ANTIGRAVITY_OAUTH_TOKEN")
+    let oauth_token = std::env::var("ZEROGRAVITY_TOKEN")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
             let home = std::env::var("HOME").unwrap_or_default();
-            let path = format!("{home}/.config/antigravity-proxy-token");
+            let path = format!("{home}/.config/zerogravity/token");
             fs::read_to_string(&path)
                 .ok()
                 .map(|s| s.trim().to_string())

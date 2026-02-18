@@ -185,7 +185,7 @@ pub fn log_base() -> String {
 /// Token file path.
 pub fn token_file_path() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-    format!("{home}/.config/antigravity-proxy-token")
+    format!("{home}/.config/zerogravity/token")
 }
 
 /// User-Agent string matching the Electron webview — computed once.

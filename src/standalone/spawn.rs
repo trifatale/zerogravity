@@ -57,9 +57,9 @@ impl StandaloneLS {
             1, // DETECT_AND_USE_PROXY_ENABLED
         );
 
-        // Setup data dir (mode 1777 so both current user and antigravity-ls can write)
+        // Setup data dir (mode 1777 so both current user and zerogravity-ls can write)
         let gemini_dir = format!("{DATA_DIR}/.gemini");
-        let app_data_dir = format!("{DATA_DIR}/.gemini/antigravity-standalone");
+        let app_data_dir = format!("{DATA_DIR}/.gemini/zerogravity-standalone");
         let annotations_dir = format!("{app_data_dir}/annotations");
         let brain_dir = format!("{app_data_dir}/brain");
         for dir in [
@@ -77,7 +77,7 @@ impl StandaloneLS {
             }
         }
         // Check if data dir is writable by writing a test file.
-        // Old runs as `antigravity-ls` user leave dirs owned by that user.
+        // Old runs as `zerogravity-ls` user leave dirs owned by that user.
         let test_path = format!("{app_data_dir}/.write_test");
         if std::fs::write(&test_path, b"ok").is_err() {
             eprintln!(
@@ -138,12 +138,12 @@ impl StandaloneLS {
                     })
                     .unwrap_or_else(|| {
                         // Fall back to env var / token file
-                        let token = std::env::var("ANTIGRAVITY_OAUTH_TOKEN")
+                        let token = std::env::var("ZEROGRAVITY_TOKEN")
                             .ok()
                             .filter(|s| !s.is_empty())
                             .or_else(|| {
                                 let home = std::env::var("HOME").unwrap_or_default();
-                                let path = format!("{home}/.config/antigravity-proxy-token");
+                                let path = format!("{home}/.config/zerogravity/token");
                                 std::fs::read_to_string(&path)
                                     .ok()
                                     .map(|s| s.trim().to_string())
@@ -153,7 +153,7 @@ impl StandaloneLS {
                         if !token.is_empty() {
                             info!("Loaded OAuth token from env/file (no refresh token — manual refresh needed)");
                         } else {
-                            eprintln!("[headless] ⚠ No OAuth token found. Login to Antigravity first, or set ANTIGRAVITY_OAUTH_TOKEN");
+                            eprintln!("[headless] ⚠ No OAuth token found. Login to Antigravity first, or set ZEROGRAVITY_TOKEN");
                         }
                         (token, None)
                     });
@@ -224,7 +224,7 @@ impl StandaloneLS {
                 "https://daily-cloudcode-pa.googleapis.com".to_string()
             },
             "-app_data_dir".to_string(),
-            "antigravity-standalone".to_string(),
+            "zerogravity-standalone".to_string(),
             "-gemini_dir".to_string(),
             gemini_dir,
         ];
@@ -240,16 +240,16 @@ impl StandaloneLS {
         if let Some(mitm) = mitm_config {
             // Go's SSL_CERT_FILE replaces the entire system cert pool, so we
             // need a combined bundle: system CAs + our MITM CA
-            // Write to /tmp — accessible by antigravity-ls user
+            // Write to /tmp — accessible by zerogravity-ls user
             // (user's ~/.config/ is not traversable by other UIDs)
-            let combined_ca_path = "/tmp/antigravity-mitm-combined-ca.pem".to_string();
+            let combined_ca_path = "/tmp/zerogravity-mitm-ca.pem".to_string();
             let system_ca =
                 std::fs::read_to_string("/etc/ssl/certs/ca-certificates.crt").unwrap_or_default();
             let mitm_ca = std::fs::read_to_string(&mitm.ca_cert_path)
                 .map_err(|e| format!("Failed to read MITM CA cert: {e}"))?;
             std::fs::write(&combined_ca_path, format!("{system_ca}\n{mitm_ca}"))
                 .map_err(|e| format!("Failed to write combined CA bundle: {e}"))?;
-            // Make readable by antigravity-ls user
+            // Make readable by zerogravity-ls user
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -286,18 +286,18 @@ impl StandaloneLS {
                     env_vars.push(("LD_PRELOAD".into(), so));
                     env_vars.push((
                         "DNS_REDIRECT_LOG".into(),
-                        "/tmp/antigravity-dns-redirect.log".into(),
+                        "/tmp/zerogravity-dns-redirect.log".into(),
                     ));
                 }
             }
         }
 
         // In headless mode, never use sudo — run as current user
-        // In normal mode, use sudo if 'antigravity-ls' user exists
+        // In normal mode, use sudo if 'zerogravity-ls' user exists
         let use_sudo = !headless && has_ls_user();
 
         let mut cmd = if use_sudo {
-            info!("Using UID isolation: spawning LS as 'antigravity-ls' user");
+            info!("Using UID isolation: spawning LS as 'zerogravity-ls' user");
             let mut c = Command::new("sudo");
             c.args(["-n", "-u", LS_USER, "--", "/usr/bin/env"]);
             for (k, v) in &env_vars {
@@ -317,7 +317,7 @@ impl StandaloneLS {
         };
 
         // Capture stderr for debugging — logs to /tmp so we can diagnose LS failures
-        let stderr_file = std::fs::File::create("/tmp/antigravity-ls-debug.log")
+        let stderr_file = std::fs::File::create("/tmp/zerogravity-ls-debug.log")
             .map_err(|e| format!("Failed to create LS debug log: {e}"))?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -342,7 +342,7 @@ impl StandaloneLS {
         let ls_pid = if use_sudo {
             // Give sudo a moment to spawn the real process
             std::thread::sleep(std::time::Duration::from_millis(500));
-            // Find the LS process owned by antigravity-ls user
+            // Find the LS process owned by zerogravity-ls user
             find_ls_pid_for_user(LS_USER).ok()
         } else {
             Some(child.id())
@@ -424,7 +424,7 @@ impl StandaloneLS {
             // The child is sudo which already exited. Kill the actual LS.
             if let Some(pid) = self.ls_pid {
                 info!(pid, "Killing LS process via sudo -u {}", LS_USER);
-                // Run kill AS the antigravity-ls user (same UID can signal)
+                // Run kill AS the zerogravity-ls user (same UID can signal)
                 let ok = std::process::Command::new("sudo")
                     .args(["-n", "-u", LS_USER, "kill", "-TERM", &pid.to_string()])
                     .stdout(Stdio::null())

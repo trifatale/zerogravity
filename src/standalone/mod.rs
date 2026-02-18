@@ -24,13 +24,13 @@ const LS_BINARY_PATH: &str =
 const APP_ROOT: &str = "/usr/share/antigravity/resources/app";
 
 /// Data directory for the standalone LS.
-const DATA_DIR: &str = "/tmp/antigravity-standalone";
+const DATA_DIR: &str = "/tmp/zerogravity-standalone";
 
 /// System user for UID-scoped iptables isolation.
-const LS_USER: &str = "antigravity-ls";
+const LS_USER: &str = "zerogravity-ls";
 
 /// Path for the compiled dns_redirect.so preload library.
-const DNS_REDIRECT_SO_PATH: &str = "/tmp/antigravity-dns-redirect.so";
+const DNS_REDIRECT_SO_PATH: &str = "/tmp/zerogravity-dns-redirect.so";
 
 /// Source file for the DNS redirect preload library (relative to binary).
 const DNS_REDIRECT_C_SOURCE: &str = include_str!("../mitm/dns_redirect.c");

@@ -104,43 +104,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "antigravity-proxy"
-version = "3.0.0"
-dependencies = [
- "async-stream",
- "axum",
- "base64",
- "brotli 7.0.0",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "http",
- "http-body-util",
- "httparse",
- "hyper",
- "hyper-util",
- "rand",
- "rcgen",
- "regex",
- "rustls",
- "rustls-native-certs",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "time",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wreq",
- "wreq-util",
-]
-
-[[package]]
 name = "async-stream"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2394,6 +2357,43 @@ dependencies = [
  "quote",
  "syn",
  "synstructure",
+]
+
+[[package]]
+name = "zerogravity"
+version = "3.0.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "base64",
+ "brotli 7.0.0",
+ "bytes",
+ "chrono",
+ "clap",
+ "flate2",
+ "http",
+ "http-body-util",
+ "httparse",
+ "hyper",
+ "hyper-util",
+ "rand",
+ "rcgen",
+ "regex",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wreq",
+ "wreq-util",
 ]
 
 [[package]]

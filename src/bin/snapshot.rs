@@ -1,3 +1,3 @@
 fn main() {
-    antigravity_proxy::snapshot::run_cli();
+    zerogravity::snapshot::run_cli();
 }

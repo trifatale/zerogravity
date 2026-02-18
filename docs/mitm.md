@@ -132,11 +132,11 @@ Events dispatched through `tokio::sync::mpsc` channels from MITM → API handler
 ### UID-Scoped iptables (Classic Mode)
 
 ```bash
-# One-time setup — creates antigravity-ls user + iptables rule
+# One-time setup — creates zerogravity-ls user + iptables rule
 sudo ./scripts/mitm-redirect.sh install
 
 # Run proxy (standalone LS + MITM both enabled by default)
-RUST_LOG=info ./target/release/antigravity-proxy
+RUST_LOG=info ./target/release/zerogravity
 
 # Check intercepted usage
 curl -s http://localhost:8741/v1/usage | jq .
@@ -150,7 +150,7 @@ sudo ./scripts/mitm-redirect.sh uninstall
 No iptables or sudo needed. The LS connects through `HTTPS_PROXY` instead:
 
 ```bash
-RUST_LOG=info ./target/release/antigravity-proxy --headless
+RUST_LOG=info ./target/release/zerogravity --headless
 ```
 
 ---

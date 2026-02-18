@@ -195,7 +195,7 @@ async fn handle_gemini_inner(
     if token.is_empty() {
         return err_response(
             StatusCode::UNAUTHORIZED,
-            "No OAuth token. POST to /v1/token or set ANTIGRAVITY_OAUTH_TOKEN env var.".into(),
+            "No OAuth token. POST to /v1/token or set ZEROGRAVITY_TOKEN env var.".into(),
             "authentication_error",
         );
     }

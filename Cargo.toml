@@ -1,7 +1,15 @@
 [package]
-name = "antigravity-proxy"
+name = "zerogravity"
 version = "3.0.0"
 edition = "2021"
+
+[[bin]]
+name = "zerogravity"
+path = "src/main.rs"
+
+[[bin]]
+name = "zg"
+path = "src/bin/zg.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["json"] }

@@ -1,4 +1,4 @@
-//! Antigravity OpenAI Proxy — Rust edition v3 (stealth hardened).
+//! ZeroGravity — Rust edition v3 (stealth hardened).
 //!
 //! Single-binary replacement for server.py. BoringSSL TLS impersonation,
 //! byte-exact protobuf encoding, Chrome header fingerprinting, cascade
@@ -26,8 +26,8 @@ use mitm::store::MitmStore;
 
 #[derive(Parser)]
 #[command(
-    name = "antigravity-proxy",
-    about = "Antigravity OpenAI Proxy (stealth)"
+    name = "zerogravity",
+    about = "ZeroGravity — stealth LLM proxy"
 )]
 struct Cli {
     /// Port to listen on
@@ -64,7 +64,7 @@ struct Cli {
     #[arg(long, conflicts_with = "headless")]
     classic: bool,
 
-    /// Disable per-call debug traces (on by default, writes JSON to ~/.config/antigravity-proxy/traces/)
+    /// Disable per-call debug traces (on by default, writes JSON to ~/.config/zerogravity/traces/)
     #[arg(long)]
     no_trace: bool,
 }
@@ -236,12 +236,12 @@ async fn main() {
 
     let backend = Arc::new(if let Some((_, port, ref csrf)) = standalone_ls {
         // Build backend pointing at standalone LS
-        let oauth = std::env::var("ANTIGRAVITY_OAUTH_TOKEN")
+        let oauth = std::env::var("ZEROGRAVITY_TOKEN")
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 let home = std::env::var("HOME").unwrap_or_default();
-                let path = format!("{home}/.config/antigravity-proxy-token");
+                let path = format!("{home}/.config/zerogravity/token");
                 std::fs::read_to_string(&path)
                     .ok()
                     .map(|s| s.trim().to_string())
@@ -282,7 +282,7 @@ async fn main() {
     let trace_collector = trace::TraceCollector::new(trace_enabled);
     if trace_enabled {
         trace_collector.cleanup_old_traces(7);
-        info!("Debug tracing enabled → ~/.config/antigravity-proxy/traces/");
+        info!("Debug tracing enabled → ~/.config/zerogravity/traces/");
     }
 
     let state = Arc::new(AppState {
@@ -391,7 +391,7 @@ fn print_banner(
     let ver = crate::constants::antigravity_version();
 
     println!();
-    println!("  \x1b[1;35m>> antigravity-proxy\x1b[0m \x1b[2mv{ver}\x1b[0m");
+    println!("  \x1b[1;35m>> zerogravity\x1b[0m \x1b[2mv{ver}\x1b[0m");
     println!("  \x1b[2m────────────────────────────────────────────────\x1b[0m");
     println!();
     println!("  \x1b[1mcore\x1b[0m");
@@ -462,11 +462,11 @@ fn print_banner(
 
     if token == "NOT SET" {
         println!("  \x1b[1;33m[!]\x1b[0m no oauth token");
-        println!("      export ANTIGRAVITY_OAUTH_TOKEN=ya29.xxx");
+        println!("      export ZEROGRAVITY_TOKEN=ya29.xxx");
         println!(
             "      curl -X POST http://127.0.0.1:{port}/v1/token -d '{{\"token\":\"ya29.xxx\"}}'"
         );
-        println!("      echo 'ya29.xxx' > ~/.config/antigravity-proxy-token");
+        println!("      echo 'ya29.xxx' > ~/.config/zerogravity/token");
         println!();
     }
 }
@@ -522,5 +522,5 @@ fn dirs_data_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     std::path::PathBuf::from(home)
         .join(".config")
-        .join("antigravity-proxy")
+        .join("zerogravity")
 }

@@ -1,7 +1,7 @@
 //! Per-call debug trace system.
 //!
 //! Every API call gets a structured JSON trace file written to
-//! `~/.config/antigravity-proxy/traces/{YYYY-MM-DD}/{HH-MM-SS}_{cascade_short}.json`.
+//! `~/.config/zerogravity/traces/{YYYY-MM-DD}/{HH-MM-SS}_{cascade_short}.json`.
 //!
 //! Designed for LLM consumption: compact, structured, no raw bodies.
 
@@ -23,7 +23,7 @@ impl TraceCollector {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let traces_dir = PathBuf::from(home)
             .join(".config")
-            .join("antigravity-proxy")
+            .join("zerogravity")
             .join("traces");
         Self {
             enabled,

@@ -5,7 +5,7 @@ Per-call debug traces for inspecting request/response flow. Every API call write
 ## Location
 
 ```
-~/.config/antigravity-proxy/traces/{YYYY-MM-DD}/{HH-MM-SS.sss}_{cascade_short}/
+~/.config/zerogravity/traces/{YYYY-MM-DD}/{HH-MM-SS.sss}_{cascade_short}/
 ```
 
 Disable with `--no-trace`.
@@ -108,11 +108,11 @@ Traces are designed for LLM consumption. To inspect the last trace:
 
 ```bash
 # Find latest trace
-ls -t ~/.config/antigravity-proxy/traces/$(date +%Y-%m-%d)/ | head -1
+ls -t ~/.config/zerogravity/traces/$(date +%Y-%m-%d)/ | head -1
 
 # Read the summary
-cat ~/.config/antigravity-proxy/traces/$(date +%Y-%m-%d)/$(ls -t ~/.config/antigravity-proxy/traces/$(date +%Y-%m-%d)/ | head -1)/summary.md
+cat ~/.config/zerogravity/traces/$(date +%Y-%m-%d)/$(ls -t ~/.config/zerogravity/traces/$(date +%Y-%m-%d)/ | head -1)/summary.md
 
 # Grep for failures
-grep 'outcome=.*error\|outcome=.*timeout' ~/.config/antigravity-proxy/traces/$(date +%Y-%m-%d)/*/meta.txt
+grep 'outcome=.*error\|outcome=.*timeout' ~/.config/zerogravity/traces/$(date +%Y-%m-%d)/*/meta.txt
 ```
