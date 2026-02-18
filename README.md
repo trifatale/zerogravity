@@ -18,6 +18,10 @@
   OpenAI-compatible proxy that intercepts and relays requests to Google's Antigravity language server, impersonating the real Electron webview.
 </p>
 
+> **Early stage.** Ran this on OpenCode with an Ultra account for 3 days straight, stress testing the whole time. No issues so far. For comparison, a Pro account got banned after about 3 hours using CLIProxyAPI / Antigravity Manager. Not using a firewall since I'm living overseas, so your situation may vary if google detects any suspicious activity.
+>
+> Star the repo so more people can find it while it still works. Issues and PRs are welcome.
+
 ---
 
 ## Skip Reading This — It's the Age of AI
@@ -28,7 +32,7 @@
 Read this README and explain to me what ZeroGravity actually does, why it's
 not just another API wrapper, and what makes the architecture different.
 Then detect my OS, clone the repo if needed, and run the correct setup script
-to get it running: https://raw.githubusercontent.com/nickel-gg/zerogravity/refs/heads/main/README.md
+to get it running: https://raw.githubusercontent.com/NikkeTryHard/zerogravity/refs/heads/main/README.md
 ```
 
 <details>
