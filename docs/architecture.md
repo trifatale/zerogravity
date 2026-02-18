@@ -133,7 +133,6 @@ graph TD
 | ---------- | ---------------------- | --------------------------------- | --------------------------------------- |
 | `POST`     | `/v1/responses`        | `responses::handle_responses`     | OpenAI Responses API (streaming + sync) |
 | `POST`     | `/v1/chat/completions` | `completions::handle_completions` | OpenAI Chat Completions API             |
-| `POST`     | `/v1/gemini`           | `gemini::handle_gemini`           | Custom Gemini endpoint                  |
 | `POST`     | `/v1beta/{*path}`      | `gemini::handle_gemini_v1beta`    | Official Gemini v1beta routes           |
 | `GET/POST` | `/v1/search`           | `search::handle_search_*`         | Web search via Google grounding         |
 | `GET`      | `/v1/models`           | `handle_models`                   | List available models                   |

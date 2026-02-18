@@ -1,7 +1,6 @@
 //! Gemini-native endpoint — zero-translation tool call passthrough.
 //!
 //! Routes:
-//!   POST /v1/gemini                                  (custom, stream via body flag)
 //!   POST /v1beta/models/{model}:generateContent      (sync, official Gemini API path)
 //!   POST /v1beta/models/{model}:streamGenerateContent (stream, official Gemini API path)
 //!
@@ -118,13 +117,7 @@ async fn build_usage_metadata(
     }
 }
 
-/// POST /v1/gemini — simple custom endpoint
-pub(crate) async fn handle_gemini(
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<GeminiRequest>,
-) -> axum::response::Response {
-    handle_gemini_inner(state, body).await
-}
+
 
 /// POST /v1beta/*path — handles both :generateContent and :streamGenerateContent
 ///
@@ -173,7 +166,7 @@ async fn handle_gemini_inner(
     body: GeminiRequest,
 ) -> axum::response::Response {
     info!(
-        "POST /v1/gemini model={} stream={}",
+        "POST /v1beta/gemini model={} stream={}",
         body.model.as_deref().unwrap_or(DEFAULT_MODEL),
         body.stream
     );

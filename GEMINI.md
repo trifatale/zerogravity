@@ -84,7 +84,6 @@ cat "$TRACE_DIR/$(ls -t "$TRACE_DIR" | head -1)/summary.md"
 | ---------- | --------------------------------- | ------------------------------------ |
 | `POST`     | `/v1/responses`                   | Responses API (sync + streaming)     |
 | `POST`     | `/v1/chat/completions`            | Chat Completions API (OpenAI compat) |
-| `POST`     | `/v1/gemini`                      | Native Gemini API                    |
 | `POST`     | `/v1beta/models/{model}:{action}` | Official Gemini v1beta routes        |
 | `GET/POST` | `/v1/search`                      | Web Search via Google grounding      |
 | `GET`      | `/v1/models`                      | List available models                |
